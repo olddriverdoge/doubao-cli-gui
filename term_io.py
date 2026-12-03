@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 from typing import List, Optional
 
@@ -59,6 +60,10 @@ class Terminal:
 
     def terminate(self) -> None:
         raise NotImplementedError
+
+    def kill(self) -> None:
+        """SIGTERM 不听话时的最后手段（Termux 上的子进程组经常要这一刀）。"""
+        self.terminate()
 
     def close(self) -> None:
         raise NotImplementedError
@@ -118,6 +123,18 @@ class PosixTerminal(Terminal):
     def terminate(self) -> None:
         try:
             self.proc.terminate()
+        except Exception:
+            pass
+
+    def kill(self) -> None:
+        # 子进程是 start_new_session=True 起的，整组一起收，避免 CLI 的孙进程残留
+        try:
+            os.killpg(os.getpgid(self.proc.pid), signal.SIGKILL)
+            return
+        except Exception:
+            pass
+        try:
+            self.proc.kill()
         except Exception:
             pass
 
@@ -182,6 +199,17 @@ class WindowsTerminal(Terminal):
             self.proc.terminate()
         except Exception:
             pass
+
+    def kill(self) -> None:
+        # pywinpty 各版本方法名不一致，谁有就用谁
+        for name in ("kill", "terminate"):
+            fn = getattr(self.proc, name, None)
+            if callable(fn):
+                try:
+                    fn()
+                    return
+                except Exception:
+                    continue
 
     def close(self) -> None:
         try:

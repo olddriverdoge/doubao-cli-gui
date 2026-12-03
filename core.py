@@ -29,7 +29,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.25"
+VERSION = "0.1.26"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -324,6 +324,41 @@ class Runner:
         argv.append(message)
         return argv
 
+    def abandon(self) -> bool:
+        """0.1.26：强制放弃当前轮。
+
+        网页已经发了新消息，说明这一轮在页面上早结束了（最常见的是卡在审批没人点、
+        或者进程僵住）。以前这种情况会把会话永久锁在「上一轮还没结束」，只能重启服务。
+        """
+        turn = self.turn
+        if turn is None or turn.finished:
+            return False
+        term = getattr(turn, "term", None)
+        if term is not None:
+            try:
+                term.terminate()
+            except Exception:
+                pass
+            deadline = time.time() + 1.0
+            while time.time() < deadline:
+                if not self.alive():
+                    break
+                time.sleep(0.05)
+            if self.alive():
+                try:
+                    term.kill()
+                except Exception:
+                    pass
+            try:
+                term.close()
+            except Exception:
+                pass
+        turn.stopped = True
+        turn.finished = True
+        turn.phase = "已结束（强制）"
+        self.on_event("turn_end", turn)
+        return True
+
     # -- 启动与收尾
 
     def start(self, argv: List[str], label: str) -> Optional[Turn]:
@@ -441,7 +476,7 @@ class Runner:
                 continue
             if not chunk:
                 open_kinds.discard(kind)
-                if not open_kinds and term.poll() is not None:
+                if not open_kinds and (term.poll() is not None or turn.finished):
                     break
                 continue
             ingest(kind, chunk)
@@ -750,6 +785,8 @@ def read_conversation(config: dict, conversation_id: str, limit: int = 60) -> Op
 
 
 AUTO_RESUME_LIMIT = 3
+# 0.1.26：running 超过这么久没有新输出，就允许网页的新消息强制接管
+SUPERSEDE_IDLE = 90.0
 AUTO_RESUME_DELAY = 2.0
 
 
@@ -819,6 +856,7 @@ class Session:
         self.pending: Optional[dict] = None
         self.stalled = False
         self.auto_resume = 0
+        self.last_activity = time.time()   # 0.1.26：判断上一轮是不是真的还在动
         self.trace: Optional[dict] = None
         self._trace_key = ""
         self.logs: List[str] = []
@@ -1030,12 +1068,43 @@ class Session:
         self.emit(self._status_event())
         return True
 
-    def send(self, text: str) -> dict:
+    def supersede_if_stuck(self, supersede: bool = False, force: bool = False) -> Optional[dict]:
+        """0.1.26：上一轮卡住时决定是接管还是拒绝。
+
+        返回 None 表示可以继续发；返回 dict 就是拒绝原因（直接回给调用方）。
+        """
+        if self.status not in ("running", "approval"):
+            return None
+        if self.clear_stale():
+            return None
+        idle_for = time.time() - float(getattr(self, "last_activity", 0) or 0)
+        can_take = force or (self.status == "approval") or (supersede and idle_for >= SUPERSEDE_IDLE)
+        if not can_take:
+            return {
+                "ok": False,
+                "busy": True,
+                "error": "上一轮还没结束",
+                "hint": "上一轮 %.0fs 前还有输出，等它跑完，或在浮动条点停止后再发。" % idle_for,
+                "idleFor": round(idle_for, 1),
+            }
+        why = "卡在审批" if self.status == "approval" else "长时间没动静"
+        self.runner.abandon()
+        self.status = "idle"
+        self.phase = "空闲"
+        self.approval = None
+        self.pending = None
+        self.stalled = False
+        self.emit(self._status_event())
+        self._notice("上一轮没有收尾（%s），已强制结束并接管这条新消息。" % why)
+        return None
+
+    def send(self, text: str, supersede: bool = False, force: bool = False) -> dict:
         text = (text or "").strip()
         if not text:
             return {"ok": False, "error": "消息不能为空"}
-        if self.status in ("running", "approval") and not self.clear_stale():
-            return {"ok": False, "error": "上一轮还没结束"}
+        blocked = self.supersede_if_stuck(supersede, force)
+        if blocked is not None:
+            return blocked
         self.pending = None
         self.stalled = False
         self.auto_resume = 0
@@ -1126,8 +1195,19 @@ class Session:
                 return {"ok": True}
             return {"ok": False, "error": "没有正在运行的任务"}
         self.stalled = False
+        threading.Thread(target=self._enforce_stop, daemon=True).start()
         self._notice(server_note or "已请求中止当前轮")
         return {"ok": True}
+
+    def _enforce_stop(self, wait: float = 2.0) -> None:
+        """0.1.26：CLI 不理 SIGTERM 时补一刀，别让状态永久卡在 running。"""
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            if not self.runner.alive():
+                return
+            time.sleep(0.1)
+        if self.runner.abandon():
+            self.clear_stale()
 
     def switch(self, conversation_id: str) -> dict:
         conversation_id = (conversation_id or "").strip()
@@ -1176,6 +1256,11 @@ class Session:
                 self.emit({"type": "log", "data": {"seq": self.log_seq, "text": text}})
             return
         turn = payload
+        self.last_activity = time.time()
+        # 0.1.26：被强制放弃的上一轮还会吐事件，别让它改掉新一轮的状态
+        current = getattr(self.runner, "turn", None)
+        if current is not None and kind in ("approval", "turn_update", "turn_end") and turn is not current:
+            return
         if kind == "turn_start":
             self.conversation_id = turn.conversation_id or self.conversation_id
             self.status = "running"

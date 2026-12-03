@@ -202,9 +202,10 @@ class Handler(BaseHTTPRequestHandler):
         if not text:
             return {"ok": False, "error": "消息不能为空"}
         session = self.session
-        # 0.1.25：先看看上一轮是不是僵尸状态（进程早没了），是就清掉，别让页面一直发不进来
-        if session.status in ("running", "approval") and not session.clear_stale():
-            return {"ok": False, "busy": True, "error": "上一轮还没结束，排队请稍后"}
+        # 0.1.26：僵尸状态直接清；真的卡在审批/长时间没动静就接管，真在跑就拒绝
+        blocked = session.supersede_if_stuck(bool(payload.get("supersede")), bool(payload.get("force")))
+        if blocked is not None:
+            return blocked
         if payload.get("fresh"):
             # 页面开了新会话：chat 会话不能接 work 任务（CLI 会报 requires --mode work）
             session.new_session()
@@ -231,7 +232,7 @@ class Handler(BaseHTTPRequestHandler):
             changed = True
         if changed:
             core.save_config(session.config)
-        result = session.send(text)
+        result = session.send(text, supersede=bool(payload.get("supersede")), force=bool(payload.get("force")))
         if not result.get("ok"):
             return result
         snap = session.bridge_state()

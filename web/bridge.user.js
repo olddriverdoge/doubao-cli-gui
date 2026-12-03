@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.25
+// @version      0.1.26
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -219,11 +219,24 @@
     } catch (e) {}
   }
 
+  // 0.1.26：上一轮卡住（审批没人点 / 进程僵住）时，带着 force 再试一次。
+  // 以前这里只弹一句「上一轮还没结束」，用户除了重启服务没别的办法。
+  function postSend(payload, retried) {
+    return rpc('/api/web/send', { method: 'POST', body: payload }).then(function (r) {
+      if (r && r.ok === false && !retried && (r.busy || /上一轮/.test(String(r.error || '')))) {
+        toast('上一轮没结束，正在强制接管…');
+        payload.force = true;
+        return postSend(payload, true);
+      }
+      return r;
+    });
+  }
+
   function takeover(rawFetch, ctx, args, body) {
     var p = parseSendBody(body);
     if (!p.text) return null;
     var cid = p.cid || cidFromUrl();
-    var payload = { text: p.text, mode: p.agentMode === 2 ? 'chat' : 'work' };
+    var payload = { text: p.text, mode: p.agentMode === 2 ? 'chat' : 'work', supersede: true };
     if (cid) payload.conversationId = cid;
     else payload.fresh = true;   // 地址里也没有 id，才是真的新会话
     if (p.modelKey && !/^\d+$/.test(p.modelKey)) payload.model = p.modelKey;
@@ -232,9 +245,10 @@
     toast('接管中：' + p.text.slice(0, 30));
     paint();
 
-    return rpc('/api/web/send', { method: 'POST', body: payload }).then(function (r) {
+    return postSend(payload).then(function (r) {
       takeoverPending = false;
       if (!r || !r.ok) {
+        S.lastFallback = Date.now();
         toast('本地未接管（' + ((r && r.error) || '无响应') + '），已回退官方', 'warn');
         paint();
         return rawFetch.apply(ctx, args);
@@ -245,6 +259,7 @@
       return emptyStream();
     }).catch(function (e) {
       takeoverPending = false;
+      S.lastFallback = Date.now();
       toast('桥接异常（' + String(e).slice(0, 50) + '），已回退官方', 'warn');
       paint();
       return rawFetch.apply(ctx, args);
@@ -360,6 +375,7 @@
     fresh: get(K.fresh, '0') === '1',
     busy: false,
     lastError: '',
+    lastFallback: 0,     // 0.1.26：上一次「回退官方」的时间，用来把按钮染成告警色
     offline: true,       // 0.1.19：先按离线渲染，首次 ping 成功才接管官方输入框
     offlineSince: 0,
     needToken: !token(), // 0.1.22：脚本里没内联 token 时，开场就提示填
@@ -730,8 +746,7 @@
     var ta = dock.querySelector('.dbg-input');
     var text = (ta.value || '').trim();
     if (!text) return;
-    if (S.data && S.data.canSend === false) { toast('上一轮还没结束', 'warn'); return; }
-    var body = { text: text };
+    var body = { text: text, supersede: true };
     var cid = (S.data && S.data.conversationId) || '';
     if (cid && !S.fresh) body.conversationId = cid;
     if (S.fresh || !cid) body.fresh = true;
@@ -746,10 +761,11 @@
     ta.style.height = '44px';
     S.busy = true;
     paint();
-    rpc('/api/web/send', { method: 'POST', body: body }).then(function (r) {
+    postSend(body).then(function (r) {
       S.busy = false;
       if (!r || !r.ok) {
-        toast('没发出去：' + ((r && r.error) || '无响应'), 'warn');
+        if (r && r.hint) toast(r.hint, 'warn');
+        else toast('没发出去：' + ((r && r.error) || '无响应'), 'warn');
         ta.value = text;
       } else {
         if (S.fresh) { S.fresh = false; set(K.fresh, '0'); }
@@ -866,8 +882,15 @@
 
     var modeBtn = dock.querySelector('[data-act="mode"]');
     if (modeBtn) {
-      modeBtn.textContent = mode() === 'bridge' ? '接管中' : '探针';
-      modeBtn.style.color = mode() === 'bridge' ? '#79b8ff' : '';
+      var isBridge = mode() === 'bridge';
+      var fellBack = S.lastFallback && (Date.now() - S.lastFallback < 300000);
+      // 0.1.26：以前只要模式是 bridge 就染蓝，服务断了、上一条回退官方了也一样，
+      // 看着像「已接管」其实根本没走本地。现在颜色跟着真实状态走。
+      modeBtn.textContent = !isBridge ? '探针' : (fellBack ? '接管中·已回退' : '接管中');
+      modeBtn.style.color = !isBridge ? ''
+        : ((S.offline || S.needToken || !net.ok) ? '#8b949e' : (fellBack ? '#d29922' : '#3fb950'));
+      modeBtn.title = !isBridge ? '当前是探针：只记录请求，不接管'
+        : (fellBack ? '上一条消息回退给官方了（点这里看详情）' : '页面发送会交给本机 CLI');
     }
 
     // 会话
@@ -932,7 +955,8 @@
     if (sendBtn) {
       sendBtn.classList.toggle('stop', !!canStop && !S.busy);
       sendBtn.textContent = (canStop && !S.busy) ? '■' : '➤';
-      sendBtn.disabled = !net.ok || (canStop ? false : (S.busy || (d && d.canSend === false)));
+      // 0.1.26：canSend=false 也允许点——服务端会用 force 接管卡住的上一轮，不再让人干等
+      sendBtn.disabled = !net.ok || !!S.busy;
     }
 
     // 抽屉字段回填（不打断输入）
@@ -961,6 +985,18 @@
     }
 
     // 审批
+    if (d && d.approval && S.collapsed) {
+      // 0.1.26：有待审批的时候自动展开一次，否则收起来就看不见、上一轮永远卡着
+      S.collapsed = false;
+      dock.classList.remove('collapsed');
+      var bodyEl = dock.querySelector('.dbg-body');
+      var chipsEl = dock.querySelector('.dbg-chips');
+      if (bodyEl) bodyEl.style.display = 'flex';
+      if (chipsEl) chipsEl.style.display = 'flex';
+      var minBtn = dock.querySelector('[data-act="min"]');
+      if (minBtn) minBtn.textContent = '—';
+      dockGeometry();
+    }
     var box = dock.querySelector('.dbg-approve');
     if (box) {
       if (d && d.approval) {
