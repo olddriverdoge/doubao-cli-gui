@@ -31,6 +31,35 @@ import login_qr
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 
+_LAST_SEND = {"text": "", "cid": "", "inst": "", "at": 0.0}
+DUP_SEND_WINDOW = 6.0
+
+
+def _dup_send(text: str, cid, inst) -> dict:
+    """0.1.31：同一条消息被两份脚本各发一遍时，只放行第一份。
+
+    两份注入（油猴旧脚本 + 书签新脚本）会各自拦一次 fetch，消息就会在本会和
+    另一个会话里各出现一次。判据是「同一句话、6 秒内、来自不同的脚本实例」，
+    同一个实例重试不受影响，用户自己连发两次同样的字也不受影响。
+    """
+    now = time.time()
+    key_inst = str(inst or "")
+    key_cid = str(cid or "")
+    hit = (text == _LAST_SEND["text"] and now - _LAST_SEND["at"] <= DUP_SEND_WINDOW
+           and key_inst != _LAST_SEND["inst"])
+    last_cid = _LAST_SEND["cid"]
+    _LAST_SEND.update({"text": text, "cid": key_cid, "inst": key_inst, "at": now})
+    if not hit:
+        return None
+    return {
+        "ok": False,
+        "duplicate": True,
+        "error": "同一条消息已经发过一次了，这次丢弃",
+        "hint": "页面上可能同时跑着两份桥接脚本：刷新页面，只保留一种注入方式",
+        "lastCid": last_cid,
+    }
+
+
 def _script_version() -> str:
     """从 bridge.user.js 里抠 SCRIPT_VERSION，ping 时一并返回。"""
     try:
@@ -213,6 +242,9 @@ class Handler(BaseHTTPRequestHandler):
         text = str(payload.get("text") or "").strip()
         if not text:
             return {"ok": False, "error": "消息不能为空"}
+        dup = _dup_send(text, payload.get("conversationId"), payload.get("inst"))
+        if dup is not None:
+            return dup
         session = self.session
         # 0.1.26：僵尸状态直接清；真的卡在审批/长时间没动静就接管，真在跑就拒绝
         blocked = session.supersede_if_stuck(bool(payload.get("supersede")), bool(payload.get("force")))

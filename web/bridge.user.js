@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.30
+// @version      0.1.31
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,17 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.30';
+  var SCRIPT_VERSION = '0.1.31';
+  // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
+  // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
+  if (window.__DBG_BRIDGE_VER__) {
+    try {
+      alert('这个页面已经有桥接脚本在跑（v' + window.__DBG_BRIDGE_VER__ + '），本次注入已跳过。\n要换新版本：先刷新页面，再注入一次。');
+    } catch (e) {}
+    return;
+  }
+  // 每次注入一个唯一 id，服务端据此判断「同一句话是不是两份脚本各发了一遍」。
+  var INSTANCE_ID = 'i' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
   try {
     window.__DBG_BRIDGE_VER__ = SCRIPT_VERSION;
     window.__DBG_BRIDGE_AT__ = Date.now();
@@ -247,7 +257,14 @@
   // 0.1.26：上一轮卡住（审批没人点 / 进程僵住）时，带着 force 再试一次。
   // 以前这里只弹一句「上一轮还没结束」，用户除了重启服务没别的办法。
   function postSend(payload, retried) {
+    if (payload && typeof payload === 'object') payload.inst = INSTANCE_ID;
     return rpc('/api/web/send', { method: 'POST', body: payload }).then(function (r) {
+      // 0.1.31：服务端判定「这份实例是重复提交」，就当已发送处理，
+      // 不要再弹红条+重发（重发只会再被丢一次）。
+      if (r && r.duplicate) {
+        toast('这条已经发出去了（另一份脚本的重复提交已忽略）');
+        return { ok: true, duplicate: true, conversationId: r.conversationId || '' };
+      }
       if (r && r.ok === false && !retried && (r.busy || /上一轮/.test(String(r.error || '')))) {
         toast('上一轮没结束，正在强制接管…');
         payload.force = true;
