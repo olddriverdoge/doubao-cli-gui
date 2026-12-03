@@ -29,7 +29,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.42"
+VERSION = "0.1.43"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -1242,7 +1242,7 @@ class Session:
             return {"runId": run_id, "status": status, "adopted": True}
         return {}
 
-    def switch(self, conversation_id: str, probe: bool = True) -> dict:
+    def switch(self, conversation_id: str, probe: bool = True, open_cli: bool = True) -> dict:
         conversation_id = (conversation_id or "").strip()
         if not re.fullmatch(r"\d{12,24}", conversation_id):
             return {"ok": False, "error": "会话 ID 应为 12–24 位数字"}
@@ -1259,7 +1259,11 @@ class Session:
         save_config(self.config)
         self._load_history()
         self._sync_history()
-        self._cli_open(conversation_id)
+        # 0.1.43：只是「看一眼这个会话」时不要把 CLI 的当前会话绑过去。
+        # 绑了之后，App 在同一个会话里发起的任务会被云端派给本机 local runtime，
+        # 看起来就像「本地监听到 App 输入并替它跑了」。
+        if open_cli:
+            self._cli_open(conversation_id)
         adopted = self._adopt_cloud_run() if probe else {}
         self.emit({"type": "snapshot", "data": self.snapshot()})
         return {"ok": True, "adopted": adopted}

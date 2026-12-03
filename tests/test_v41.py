@@ -116,7 +116,7 @@ class ScriptCase(unittest.TestCase):
         self.src = open(os.path.join(ROOT, "server.py"), encoding="utf-8").read()
 
     def test_version(self) -> None:
-        self.assertIn("var SCRIPT_VERSION = '0.1.42';", self.js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.43';", self.js)
 
     def test_attach_wired(self) -> None:
         self.assertIn("function attach(cid)", self.js)

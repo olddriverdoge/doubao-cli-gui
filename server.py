@@ -157,6 +157,38 @@ LIVE_INST = {}
 LIVE_INST_LOCK = threading.Lock()
 SEND_AUDIT = collections.deque(maxlen=50)
 
+# 0.1.43：用户手势令牌。页面脚本只能在「点发送/回车」那一刻来换一个一次性
+# nonce，发送时必须带上它。后台轮询、静默重试、别的进程都拿不到新 nonce，
+# 也就发不出去——这是「只认用户点击」落在地面上的做法。
+INTENTS = {}
+INTENT_TTL = 60.0
+INTENT_LOCK = threading.Lock()
+
+
+def _mint_intent(inst: str) -> str:
+    nonce = secrets.token_hex(8)
+    now = time.time()
+    with INTENT_LOCK:
+        for key in [k for k, v in INTENTS.items() if now - v.get("at", 0) > INTENT_TTL * 2]:
+            INTENTS.pop(key, None)
+        INTENTS[nonce] = {"inst": str(inst or ""), "at": now}
+    return nonce
+
+
+def _take_intent(nonce: str, inst: str) -> bool:
+    nonce = str(nonce or "").strip()
+    if not nonce:
+        return False
+    with INTENT_LOCK:
+        info = INTENTS.pop(nonce, None)
+    if not info:
+        return False
+    if (time.time() - info.get("at", 0)) > INTENT_TTL:
+        return False
+    if info.get("inst") and inst and str(info["inst"]) != str(inst):
+        return False
+    return True
+
 # 0.1.18：注入端心跳。网页脚本每次轮询 /api/web/state 都盖一个时间戳，
 # GUI 侧据此显示「官方页面：已连接 · N 秒前」，不用再去页面按 F12。
 WEB_SEEN = {"at": 0.0, "hits": 0, "url": "", "ua": ""}
@@ -410,6 +442,15 @@ class Handler(BaseHTTPRequestHandler):
                 "error": "页面脚本不在线，已拒发",
                 "hint": "页面没在轮询本机桥接（刷新页面或重新注入），这条不会替你提交",
             }
+        if not _take_intent(payload.get("intent"), inst):
+            _audit_send("rejected", "no-intent", payload)
+            return {
+                "_status": 403,
+                "ok": False,
+                "rejected": "no-intent",
+                "error": "没有用户点发送，已拒发",
+                "hint": "静默/后台调用一律不发；请在浮动条里点发送或按回车",
+            }
         text = str(payload.get("text") or "").strip()
         if not text:
             return {"ok": False, "error": "消息不能为空"}
@@ -627,6 +668,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._bridge_guard():
             return
+        if path == "/api/web/intent":
+            source = str(self.headers.get(SEND_SOURCE_HEADER) or "").strip()
+            inst = str(self.headers.get(SEND_INST_HEADER) or payload.get("inst") or "").strip()
+            if source != SEND_SOURCE_VALUE or not inst or not _inst_alive(inst):
+                self._json({"ok": False, "rejected": "intent-needs-live-script",
+                            "error": "只有活着的页面脚本能换发送令牌"}, 403)
+                return
+            nonce = _mint_intent(inst)
+            self._json({"ok": True, "intent": nonce, "ttl": int(INTENT_TTL)})
+            return
         if path == "/api/web/attach":
             cid = str(payload.get("conversationId") or "").strip()
             if not cid:
@@ -636,7 +687,9 @@ class Handler(BaseHTTPRequestHandler):
                 adopted = self.session._adopt_cloud_run()
                 result = {"ok": True, "adopted": adopted}
             else:
-                result = self.session.switch(cid, probe=True)
+                # 只读地「看一眼」这个会话：不绑定 CLI 当前会话（防止云端把
+                # 这个会话里别处发起的任务派给本机 local runtime）
+                result = self.session.switch(cid, probe=True, open_cli=False)
             data = self.session.bridge_state()
             data["siblings"] = _siblings_now()
             self._json({"ok": bool(result.get("ok")), "adopted": result.get("adopted") or {},

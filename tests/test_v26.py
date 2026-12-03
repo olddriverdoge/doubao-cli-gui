@@ -113,13 +113,15 @@ class ScriptCase(unittest.TestCase):
             self.text = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.42")
-        self.assertIn("// @version      0.1.42", self.text)
+        self.assertEqual(core.VERSION, "0.1.43")
+        self.assertIn("// @version      0.1.43", self.text)
 
     def test_force_retry(self) -> None:
         self.assertIn("function postSend(payload, retried)", self.text)
-        self.assertIn("payload.force = true;", self.text)
         self.assertIn("supersede: true", self.text)
+        # 0.1.43：强制接管不再自动重发，必须由用户点「强制接管」按钮
+        self.assertIn("S.forceNext = true;", self.text)
+        self.assertIn("data-act', 'force-send'", self.text)
 
     def test_button_color_is_honest(self) -> None:
         """模式键不许只看 mode()，断线和回退都要变灰/变黄。"""

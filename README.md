@@ -412,6 +412,30 @@ termux-reload-settings
 
 ---
 
+**只认用户点发送：手势 + 一次性令牌（0.1.43）**
+
+要让「后台静默提交」彻底不可能，靠的不是判断来源，而是把发送拆成两步，第二步必须有真人动作：
+
+1. 页面脚本只有在 `pointerdown / keydown / touchstart` 之后 3 秒内才允许发起发送；`sendText()` 与官方输入框的接管路径都会先查这个时间戳，没有手势就直接放弃（放行官方请求，不接管）。
+2. 发送前先去 `POST /api/web/intent` 换一个 60 秒有效、一次性的 nonce（令牌绑定页面实例，只发给活着的脚本）。
+3. `/api/web/send` 必须带这个 nonce；没有、过期、已用过、或实例对不上，一律 `403 no-intent`「没有用户点发送，已拒发」，并写进审计。
+
+顺带两处：
+
+- 「上一轮还没结束」不再自动 `force` 重发。红条里给出「强制接管」按钮，点它才算新的用户动作。
+- 打开会话只是「看一眼」，不再顺带执行 `sessions open`。以前会把这个会话绑成 CLI 的当前会话，云端就可能把这个会话里**别处**（App/桌面端）发起的工作流派给本机 local runtime 执行——看着就像「本地监听到 App 输入并替它跑了」。
+
+排查「App 里打的字又跑到这边」时按顺序看：
+
+```bash
+# 1) 桥接到底有没有收到发送请求
+curl -s http://127.0.0.1:8989/api/web/audit -H "X-Doubao-Bridge: <token>" | python3 -m json.tool
+# 2) 这个会话云端最近一轮是谁发起的
+doubao sessions status <cid> --json
+```
+
+审计里有 `no-intent / no-source / inst-not-live` → 有人想绕过桥接，已挡住；审计**一条都没有** → 那条消息根本没走桥接，是 CLI 自己在跑云端派下来的 run，得从 `--runtime local` / `sessions open` 那条链路查，不是页面脚本的事。
+
 **会话选择器平时不占地方（0.1.42）**
 
 会话 ID 本来就来自页面（地址栏 `/chat/<id>`），选择器属于多余的第二套 UI。现在：

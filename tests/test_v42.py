@@ -9,7 +9,7 @@ JS = open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
 
 class PickerCase(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertIn("var SCRIPT_VERSION = '0.1.42';", JS)
+        self.assertIn("var SCRIPT_VERSION = '0.1.43';", JS)
 
     def test_hidden_when_cid_known(self) -> None:
         self.assertIn("chip.style.display = cur ? 'none' : '';", JS)

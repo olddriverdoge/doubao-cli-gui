@@ -53,6 +53,13 @@ class SendSourceCase(unittest.TestCase):
             request.add_header("X-Doubao-Bridge", token)
         for key, value in (headers or {}).items():
             request.add_header(key, value)
+        if path == "/api/web/send" and isinstance(body, dict) and headers:
+            _, minted = self.call("/api/web/intent", {"inst": body.get("inst") or ""},
+                                  headers=headers, token=token)
+            if minted.get("ok"):
+                body = dict(body)
+                body["intent"] = minted["intent"]
+                request.data = json.dumps(body).encode("utf-8")
         try:
             with urlopen(request, timeout=10) as response:
                 return response.status, json.loads(response.read().decode("utf-8"))
@@ -61,9 +68,9 @@ class SendSourceCase(unittest.TestCase):
 
     # -- 代码层断言
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.42")
+        self.assertEqual(core.VERSION, "0.1.43")
         js = open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
-        self.assertIn("var SCRIPT_VERSION = '0.1.42';", js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.43';", js)
         self.assertIn("var SEND_SOURCE = 'userscript';", js)
         self.assertIn("headers['X-Doubao-Bridge-Source'] = SEND_SOURCE;", js)
 

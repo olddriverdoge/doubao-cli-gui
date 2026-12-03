@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.42
+// @version      0.1.43
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.42';
+  var SCRIPT_VERSION = '0.1.43';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -29,6 +29,27 @@
   var INSTANCE_ID = 'i' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
   // 0.1.40：发送请求必须自报「来自页面脚本」，服务端据此拒绝一切其它来源
   var SEND_SOURCE = 'userscript';
+  // 0.1.43：只认「用户真的点了」。所有发送前都要有 3 秒内的真实手势，
+  // 并且要向服务端换一个一次性令牌——后台静默调用拿不到令牌，发不出去。
+  var lastGestureAt = 0;
+  function noteGesture() { lastGestureAt = Date.now(); }
+  function gestureFresh(ms) { return (Date.now() - lastGestureAt) <= (ms || 3000); }
+  try {
+    ['pointerdown', 'mousedown', 'keydown', 'touchstart'].forEach(function (name) {
+      window.addEventListener(name, noteGesture, true);
+    });
+  } catch (e) {}
+
+  function withIntent(fn) {
+    return rpc('/api/web/intent', { method: 'POST', body: { inst: INSTANCE_ID } }).then(function (r) {
+      if (!r || !r.ok || !r.intent) {
+        var err = new Error((r && r.error) || '拿不到发送令牌');
+        err.rejected = (r && r.rejected) || 'no-intent';
+        throw err;
+      }
+      return fn(r.intent);
+    });
+  }
   try {
     window.__DBG_BRIDGE_VER__ = SCRIPT_VERSION;
     window.__DBG_BRIDGE_AT__ = Date.now();
@@ -353,10 +374,10 @@
         toast('这条已经发出去了（另一份脚本的重复提交已忽略）');
         return { ok: true, duplicate: true, conversationId: r.conversationId || '' };
       }
-      if (r && r.ok === false && !retried && (r.busy || /上一轮/.test(String(r.error || '')))) {
-        toast('上一轮没结束，正在强制接管…');
-        payload.force = true;
-        return postSend(payload, true);
+      if (r && r.ok === false && (r.busy || /上一轮/.test(String(r.error || '')))) {
+        // 0.1.43：不再自动强制接管。要不要顶掉上一轮，得用户自己点。
+        S.forceText = String((payload && payload.text) || '');
+        S.forceCid = String((payload && payload.conversationId) || '');
       }
       return r;
     }).catch(function (e) {
@@ -385,6 +406,9 @@
   function takeover(rawFetch, ctx, args, body) {
     var p = parseSendBody(body);
     if (!p.text) return null;
+    // 0.1.43：页面自己重试、别的客户端触发的请求没有真实手势，直接放行走官方，
+    // 我们既不接管、也不替它提交。
+    if (!gestureFresh(4000)) return null;
     // 0.1.27：地址栏优先。页面地址是唯一不可能骗人的会话来源，
     // 请求体里的 client_meta 可能缺字段、也可能是上一页的残留。
     var urlCid = cidFromUrl();
@@ -407,7 +431,10 @@
     toast('接管中：' + p.text.slice(0, 30));
     paint();
 
-    return postSend(payload).then(function (r) {
+    return withIntent(function (intent) {
+      payload.intent = intent;
+      return postSend(payload);
+    }).then(function (r) {
       takeoverPending = false;
       if (!r || !r.ok) {
         failSend((r && (r.error || r.hint)) || '本机没受理', p.text);
@@ -455,7 +482,7 @@
         if (seen.cid) learnCid(seen.cid);
       }
 
-      if (hit && rawBody && mode() === 'bridge' && net.ok) {
+      if (hit && rawBody && mode() === 'bridge' && net.ok && gestureFresh(4000)) {
         var taken = takeover(rawFetch, this, arguments, rawBody);
         if (taken) return taken;
       }
@@ -889,6 +916,16 @@
         paint();
         return;
       }
+      if (act === 'force-send') {
+        var stuck = S.forceText;
+        if (!stuck) { toast('没有待接管的消息', 'warn'); return; }
+        S.forceNext = true;
+        S.forceText = '';
+        var box2 = dock.querySelector('.dbg-input');
+        if (box2) box2.value = stuck;
+        sendText();
+        return;
+      }
       if (act === 'stop') {
         localStop();
         toast('已发停止请求，等云端确认');
@@ -981,6 +1018,11 @@
 
   function sendText() {
     if (!dock) return;
+    // 0.1.43：没有真实手势就不发。防的是「脚本自己触发一次发送」。
+    if (!gestureFresh(5000)) {
+      toast('只能用「➤」按钮或回车发送，后台不代发', 'warn');
+      return;
+    }
     var ta = dock.querySelector('.dbg-input');
     var text = (ta.value || '').trim();
     if (!text) return;
@@ -1001,11 +1043,15 @@
       if (S.config.model) body.model = S.config.model;
       if (S.config.timeout) body.timeout = S.config.timeout;
     }
+    if (S.forceNext) { body.force = true; S.forceNext = false; }
     ta.value = '';
     ta.style.height = '44px';
     S.busy = true;
     paint();
-    postSend(body).then(function (r) {
+    withIntent(function (intent) {
+      body.intent = intent;
+      return postSend(body);
+    }).then(function (r) {
       S.busy = false;
       if (!r || !r.ok) {
         failSend((r && (r.error || r.hint)) || '无响应', text);
@@ -1013,6 +1059,7 @@
       } else {
         S.lastError = '';
         S.lastText = '';
+        S.forceText = '';
         if (S.fresh) { S.fresh = false; set(K.fresh, '0'); }
         toast('已交给本地 CLI：run ' + (r.runId || '（新会话待回填）'));
       }
@@ -1410,6 +1457,13 @@
         again.style.cssText = 'margin-left:6px;border:0;border-radius:8px;padding:3px 10px;background:#d1242f;color:#fff;font-size:12px;cursor:pointer';
         warn.appendChild(span);
         warn.appendChild(again);
+        if (S.forceText) {
+          var forceBtn = document.createElement('button');
+          forceBtn.setAttribute('data-act', 'force-send');
+          forceBtn.textContent = '强制接管';
+          forceBtn.style.cssText = 'margin-left:6px;border:0;border-radius:8px;padding:3px 10px;background:#bf8700;color:#fff;font-size:12px;cursor:pointer';
+          warn.appendChild(forceBtn);
+        }
       } else if (pendingCid) {
         warn.style.display = 'block';
         warn.style.background = 'rgba(56,139,253,.16)';
