@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.39
+// @version      0.1.40
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.39';
+  var SCRIPT_VERSION = '0.1.40';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -27,6 +27,8 @@
   }
   // 每次注入一个唯一 id，服务端据此判断「同一句话是不是两份脚本各发了一遍」。
   var INSTANCE_ID = 'i' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  // 0.1.40：发送请求必须自报「来自页面脚本」，服务端据此拒绝一切其它来源
+  var SEND_SOURCE = 'userscript';
   try {
     window.__DBG_BRIDGE_VER__ = SCRIPT_VERSION;
     window.__DBG_BRIDGE_AT__ = Date.now();
@@ -119,6 +121,10 @@
     opts = opts || {};
     var headers = { 'Content-Type': 'application/json' };
     if (token()) headers['X-Doubao-Bridge'] = token();
+    // 0.1.40：服务端只放行「页面脚本 + 活着的实例」的发送请求，
+    // 每次都带上身份，别让它靠猜。
+    headers['X-Doubao-Bridge-Source'] = SEND_SOURCE;
+    headers['X-Doubao-Bridge-Inst'] = INSTANCE_ID;
     var t0 = nowMs();
     return fetch(BASE + path, {
       method: opts.method || 'GET',
@@ -129,13 +135,19 @@
       credentials: 'omit'
     }).then(function (res) {
       if (!res.ok) {
-        net.ok = false;
-        net.error = (res.status === 401 || res.status === 403)
-          ? 'token 不对'
-          : 'HTTP ' + res.status;
-        var err = new Error(net.error);
-        err.status = res.status;
-        throw err;
+        return res.text().then(function (raw) {
+          var info = null;
+          try { info = JSON.parse(raw); } catch (e) {}
+          var isToken = (res.status === 401 || res.status === 403) && !(info && info.rejected);
+          net.ok = false;
+          net.error = (info && info.rejected)
+            ? String(info.error || '服务端拒发')
+            : (isToken ? 'token 不对' : 'HTTP ' + res.status);
+          var err = new Error(net.error);
+          err.status = res.status;
+          err.payload = info || {};
+          throw err;
+        });
       }
       net.ok = true;
       net.error = '';
@@ -330,7 +342,10 @@
   // 0.1.26：上一轮卡住（审批没人点 / 进程僵住）时，带着 force 再试一次。
   // 以前这里只弹一句「上一轮还没结束」，用户除了重启服务没别的办法。
   function postSend(payload, retried) {
-    if (payload && typeof payload === 'object') payload.inst = INSTANCE_ID;
+    if (payload && typeof payload === 'object') {
+      payload.inst = INSTANCE_ID;
+      payload.source = SEND_SOURCE;
+    }
     return rpc('/api/web/send', { method: 'POST', body: payload }).then(function (r) {
       // 0.1.31：服务端判定「这份实例是重复提交」，就当已发送处理，
       // 不要再弹红条+重发（重发只会再被丢一次）。
@@ -344,6 +359,16 @@
         return postSend(payload, true);
       }
       return r;
+    }).catch(function (e) {
+      var info = (e && e.payload) || {};
+      if (info.rejected) {
+        var msg = String(info.error || '服务端拒发');
+        if (info.hint) msg += '：' + info.hint;
+        var denied = new Error(msg);
+        denied.rejected = info.rejected;
+        throw denied;
+      }
+      throw e;
     });
   }
 
@@ -403,6 +428,11 @@
       return emptyStream();
     }).catch(function (e) {
       takeoverPending = false;
+      if (e && e.rejected) {
+        // 0.1.40：被服务端按「来源不明」拒发，原样说清楚，不重试、不换路
+        failSend(String(e.message || '服务端拒发'), p.text);
+        return emptyStream();
+      }
       failSend('连不上本机服务（' + String(e).slice(0, 60) + '）', p.text);
       return emptyStream();
     });

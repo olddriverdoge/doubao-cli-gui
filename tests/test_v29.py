@@ -17,8 +17,8 @@ class ScriptCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.39")
-        self.assertIn("// @version      0.1.39", self.js)
+        self.assertEqual(core.VERSION, "0.1.40")
+        self.assertIn("// @version      0.1.40", self.js)
 
     def test_no_fallback_inside_takeover(self) -> None:
         """takeover 里一次都不许把请求转回官方。"""

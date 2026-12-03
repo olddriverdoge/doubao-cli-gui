@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import collections
 import json
 import os
 import queue
@@ -143,18 +144,73 @@ def _script_version() -> str:
         pass
     return ""
 
+# 0.1.40：发送必须能证明「这条是页面脚本里的输入框发出来的」。
+# 只有带 X-Doubao-Bridge-Source: userscript、并且该实例在最近 30 秒内
+# 轮询过 /api/web/state 的请求才放行。别的进程（CLI 自己的同步、脚本、
+# curl、另一个客户端）就算拿到了 token 也发不进来——用户明确要求：
+# 哪怕监听到了聊天，也不许替人提交。
+SEND_SOURCE_HEADER = "X-Doubao-Bridge-Source"
+SEND_INST_HEADER = "X-Doubao-Bridge-Inst"
+SEND_SOURCE_VALUE = "userscript"
+INST_TTL = 30.0
+LIVE_INST = {}
+LIVE_INST_LOCK = threading.Lock()
+SEND_AUDIT = collections.deque(maxlen=50)
+
 # 0.1.18：注入端心跳。网页脚本每次轮询 /api/web/state 都盖一个时间戳，
 # GUI 侧据此显示「官方页面：已连接 · N 秒前」，不用再去页面按 F12。
 WEB_SEEN = {"at": 0.0, "hits": 0, "url": "", "ua": ""}
 WEB_SEEN_LOCK = threading.Lock()
 
 
+def _note_inst(inst: str, headers=None) -> None:
+    inst = str(inst or "").strip()
+    if not inst:
+        return
+    ua = ""
+    if headers is not None:
+        try:
+            ua = str(headers.get("User-Agent") or "")[:120]
+        except Exception:
+            ua = ""
+    with LIVE_INST_LOCK:
+        LIVE_INST[inst] = {"at": time.time(), "ua": ua}
+        if len(LIVE_INST) > 50:
+            cutoff = time.time() - 600
+            for key in [k for k, v in LIVE_INST.items() if v.get("at", 0) < cutoff]:
+                LIVE_INST.pop(key, None)
+
+
+def _inst_alive(inst: str) -> bool:
+    inst = str(inst or "").strip()
+    if not inst:
+        return False
+    with LIVE_INST_LOCK:
+        info = LIVE_INST.get(inst)
+    return bool(info and (time.time() - info.get("at", 0)) <= INST_TTL)
+
+
+def _audit_send(status: str, reason: str, payload: dict) -> None:
+    text = str((payload or {}).get("text") or "")
+    SEND_AUDIT.append({
+        "at": time.strftime("%H:%M:%S"),
+        "status": status,
+        "reason": reason,
+        "inst": str((payload or {}).get("inst") or "")[:20],
+        "cid": str((payload or {}).get("conversationId") or "")[-20:],
+        "len": len(text),
+        "head": text[:24],
+    })
+
+
 def _web_note_seen(headers) -> None:
     try:
         url = str(headers.get("Referer") or "")[:300]
         ua = str(headers.get("User-Agent") or "")[:160]
+        inst = str(headers.get(SEND_INST_HEADER) or "")[:40]
     except Exception:
-        url, ua = "", ""
+        url, ua, inst = "", "", ""
+    _note_inst(inst, headers)
     with WEB_SEEN_LOCK:
         WEB_SEEN["at"] = time.time()
         WEB_SEEN["hits"] = int(WEB_SEEN.get("hits") or 0) + 1
@@ -162,6 +218,15 @@ def _web_note_seen(headers) -> None:
             WEB_SEEN["url"] = url
         if ua:
             WEB_SEEN["ua"] = ua
+
+
+def _web_audit_snapshot(limit: int = 20) -> list:
+    with LIVE_INST_LOCK:
+        insts = [{"inst": k, "age": int(time.time() - v.get("at", 0))} for k, v in LIVE_INST.items()]
+    rows = list(SEND_AUDIT)[-limit:]
+    if rows is None:
+        rows = []
+    return rows
 
 
 def _web_seen_snapshot() -> dict:
@@ -258,7 +323,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         origin = self.headers.get("Origin") or "*"
         self.send_header("Access-Control-Allow-Origin", origin)
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Doubao-Bridge")
+        self.send_header("Access-Control-Allow-Headers",
+                         "Content-Type, X-Doubao-Bridge, X-Doubao-Bridge-Source, X-Doubao-Bridge-Inst")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Max-Age", "600")
         self.send_header("Vary", "Origin")
@@ -310,7 +376,40 @@ class Handler(BaseHTTPRequestHandler):
 
         Runner.start() 是非阻塞的，所以这里立刻返回受理结果；conversationId
         在新会话里要等 CLI 打印出来，页面侧靠轮询 /api/web/state 补。
+
+        0.1.40：先验明正身。只接受「页面脚本 + 活着的实例」发来的发送请求。
+        其它任何来源（CLI 自己捕获到的聊天、别的进程、curl、另一个客户端）
+        一律拒发，并把拒因写进审计，绝不替人提交。
         """
+        source = str(self.headers.get(SEND_SOURCE_HEADER) or "").strip()
+        inst = str(self.headers.get(SEND_INST_HEADER) or payload.get("inst") or "").strip()
+        if source != SEND_SOURCE_VALUE:
+            _audit_send("rejected", "no-source", payload)
+            return {
+                "_status": 403,
+                "ok": False,
+                "rejected": "no-source",
+                "error": "这条不是页面脚本发的，已拒发",
+                "hint": "只有页面上注入的桥接（X-Doubao-Bridge-Source: userscript）能提交聊天",
+            }
+        if not inst:
+            _audit_send("rejected", "no-inst", payload)
+            return {
+                "_status": 403,
+                "ok": False,
+                "rejected": "no-inst",
+                "error": "请求没带页面实例 id，已拒发",
+                "hint": "刷新页面重新注入脚本（旧脚本不带实例 id）",
+            }
+        if not _inst_alive(inst):
+            _audit_send("rejected", "inst-not-live", payload)
+            return {
+                "_status": 409,
+                "ok": False,
+                "rejected": "inst-not-live",
+                "error": "页面脚本不在线，已拒发",
+                "hint": "页面没在轮询本机桥接（刷新页面或重新注入），这条不会替你提交",
+            }
         text = str(payload.get("text") or "").strip()
         if not text:
             return {"ok": False, "error": "消息不能为空"}
@@ -380,6 +479,7 @@ class Handler(BaseHTTPRequestHandler):
         if not result.get("ok"):
             return result
         _LAST_ACCEPT.update({"text": text, "cid": session.conversation_id, "at": time.time()})
+        _audit_send("accepted", "userscript", payload)
         snap = session.bridge_state()
         return {
             "ok": True,
@@ -526,7 +626,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self._bridge_guard():
             return
         if path == "/api/web/send":
-            self._json(self._web_send(payload))
+            result = self._web_send(payload)
+            code = int(result.pop("_status", 200) or 200)
+            self._json(result, code)
         elif path == "/api/web/stop":
             self._json(self.session.stop())
         elif path == "/api/web/approve":
@@ -598,7 +700,14 @@ class Handler(BaseHTTPRequestHandler):
             data = self.session.bridge_state()
             data["seen"] = _web_seen_snapshot()
             data["siblings"] = _siblings_now()
+            data["sendAudit"] = _web_audit_snapshot(3)
             self._json({"ok": True, "data": data})
+            return
+        if path == "/api/web/audit":
+            if not self._bridge_guard():
+                return
+            self._json({"ok": True, "audit": _web_audit_snapshot(20),
+                        "live": sorted(LIVE_INST.keys())})
             return
         if path in ("/api/web/sessions", "/api/web/models"):
             if not self._bridge_guard():
