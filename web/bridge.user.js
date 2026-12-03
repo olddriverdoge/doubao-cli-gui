@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.32
+// @version      0.1.33
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.32';
+  var SCRIPT_VERSION = '0.1.33';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -247,10 +247,21 @@
     return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }
 
+  // 0.1.33：整页跳转 = 文档重载 = 书签注入的脚本当场消失，用户看到的就是
+  // 「发成功了，但浮条没了」。改成记下目标会话、在浮条里给一个显式按钮，
+  // 只有用户自己点了才跳。
+  var pendingCid = '';
+
+  function offerJump(cid) {
+    var want = String(cid || '');
+    if (!want || want === cidFromUrl()) { pendingCid = ''; return; }
+    pendingCid = want;
+    paint();
+  }
+
   function jump(cid) {
     try {
-      if (cid && location.pathname !== '/chat/' + cid) location.href = '/chat/' + cid;
-      else location.reload();
+      if (cid) location.href = '/chat/' + cid;
     } catch (e) {}
   }
 
@@ -326,7 +337,7 @@
       S.lastText = '';
       toast('已交给本地 CLI：run ' + (r.runId || '-'));
       paint();
-      setTimeout(function () { jump(r.conversationId || cid); }, 2200);
+      offerJump(r.conversationId || cid);
       return emptyStream();
     }).catch(function (e) {
       takeoverPending = false;
@@ -730,6 +741,12 @@
         return;
       }
       if (act === 'retry') { poll(); return; }
+      if (act === 'open-cid') {
+        var go = pendingCid;
+        pendingCid = '';
+        jump(go);
+        return;
+      }
       if (act === 'retry-send') {
         var box = dock.querySelector('.dbg-input');
         if (box && S.lastText) box.value = S.lastText;
@@ -806,9 +823,7 @@
         toast('已锁定会话：' + (cidTitle(picked) || picked));
         paint();
         // 页面停在另一个会话时跟着跳过去，别让地址栏和锁定值互相打架
-        if (cidFromUrl() && cidFromUrl() !== String(picked)) {
-          setTimeout(function () { jump(picked); }, 600);
-        }
+        if (cidFromUrl() && cidFromUrl() !== String(picked)) offerJump(picked);
         return;
       }
       var value = ev.target.value;
@@ -1156,10 +1171,14 @@
     if (warn) {
       if (d && d.stalled) {
         warn.style.display = 'block';
+        warn.style.background = '';
+        warn.style.color = '';
         warn.innerHTML = '云端还在跑、本地已退出，页面会一直转圈。点这续等：<button data-act="resume" style="margin-left:6px;border:0;border-radius:8px;padding:3px 8px;background:#bf8700;color:#fff;font-size:12px;cursor:pointer">续等</button>';
       } else if (S.lastError) {
         // 0.1.29：失败就明说，并把重发按钮摆出来，不用去翻后台日志
         warn.style.display = 'block';
+        warn.style.background = '';
+        warn.style.color = '';
         warn.textContent = '';
         var span = document.createElement('span');
         span.textContent = '这条没发出去：' + S.lastError + ' ';
@@ -1169,6 +1188,19 @@
         again.style.cssText = 'margin-left:6px;border:0;border-radius:8px;padding:3px 10px;background:#d1242f;color:#fff;font-size:12px;cursor:pointer';
         warn.appendChild(span);
         warn.appendChild(again);
+      } else if (pendingCid) {
+        warn.style.display = 'block';
+        warn.style.background = 'rgba(56,139,253,.16)';
+        warn.style.color = '#9ecbff';
+        warn.textContent = '';
+        var tip = document.createElement('span');
+        tip.textContent = '已发到会话 ' + String(pendingCid).slice(-6) + '（这里不自动跳，免得脚本被刷掉）';
+        var open = document.createElement('button');
+        open.setAttribute('data-act', 'open-cid');
+        open.textContent = '打开';
+        open.style.cssText = 'margin-left:6px;border:0;border-radius:8px;padding:3px 10px;background:#1f6feb;color:#fff;font-size:12px;cursor:pointer';
+        warn.appendChild(tip);
+        warn.appendChild(open);
       } else {
         warn.style.display = 'none';
       }

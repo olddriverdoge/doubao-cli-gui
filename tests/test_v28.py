@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.32：认不出会话就让用户选，选完锁定并按名字显示，不再默认「新会话」。"""
+"""0.1.33：认不出会话就让用户选，选完锁定并按名字显示，不再默认「新会话」。"""
 import os
 import sys
 import unittest
@@ -17,8 +17,8 @@ class ScriptCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.32")
-        self.assertIn("// @version      0.1.32", self.js)
+        self.assertEqual(core.VERSION, "0.1.33")
+        self.assertIn("// @version      0.1.33", self.js)
 
     def test_lock_key_and_resolution(self) -> None:
         self.assertIn("cid: 'dbg.bridge.cid'", self.js)
