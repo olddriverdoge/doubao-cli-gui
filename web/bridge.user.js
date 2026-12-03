@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.21
+// @version      0.1.22
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -17,6 +17,7 @@
   // 0.1.19：地址可覆盖（localStorage.dbg.bridge.base），默认仍是 8765
   // 0.1.20：后端修了运行中状态卡「待审批」，脚本本身行为不变
   // 0.1.21：优先连只跑桥接的 8989，不通再回落 8765（完整 GUI），哪边活着用哪边
+  // 0.1.22：缺 token / token 不对时直接在浮动条里给输入框，不再让人去翻日志
   var DEFAULT_BASES = ['http://127.0.0.1:8989', 'http://127.0.0.1:8765'];
   var BASES = (function () {
     try {
@@ -94,7 +95,9 @@
     }).then(function (res) {
       if (!res.ok) {
         net.ok = false;
-        net.error = 'HTTP ' + res.status + (res.status === 401 ? '（token 不对）' : '');
+        net.error = (res.status === 401 || res.status === 403)
+          ? 'token 不对'
+          : 'HTTP ' + res.status;
         var err = new Error(net.error);
         err.status = res.status;
         throw err;
@@ -323,7 +326,9 @@
     busy: false,
     lastError: '',
     offline: true,       // 0.1.19：先按离线渲染，首次 ping 成功才接管官方输入框
-    offlineSince: 0
+    offlineSince: 0,
+    needToken: !token(), // 0.1.22：脚本里没内联 token 时，开场就提示填
+    tokenWrong: false
   };
 
   var DOCK_ID = 'dbg-dock';
@@ -339,7 +344,7 @@
     el.className = 'dbg-toast' + (kind ? ' ' + kind : '');
     el.style.opacity = '1';
     clearTimeout(toast._t);
-    toast._t = setTimeout(function () { el.style.opacity = '0'; }, 6000);
+    toast._t = setTimeout(function () { el.style.opacity = '0'; }, kind === 'warn' ? 12000 : 6000);
   }
 
   // ---------- 主题 ----------
@@ -451,7 +456,7 @@
       if (hiddenBox && hiddenBox !== box) hiddenBox.style.visibility = '';
       anchorBox = box;
     }
-    if (box && !S.collapsed && !S.offline) {
+    if (box && !S.collapsed && !S.offline && !S.needToken) {
       var r = box.getBoundingClientRect();
       dock.style.left = Math.round(r.left) + 'px';
       dock.style.width = Math.round(r.width) + 'px';
@@ -461,7 +466,7 @@
         box.style.visibility = 'hidden';
         hiddenBox = box;
       }
-    } else if (S.offline) {
+    } else if (S.offline || S.needToken) {
       // 离线态缩到左下角，不挡住官方输入框
       if (hiddenBox) { hiddenBox.style.visibility = ''; hiddenBox = null; }
       dock.style.left = '12px';
@@ -518,6 +523,17 @@
           '<option value="always_allow">全放行</option></select></span>',
         '<span class="dbg-chip"><button data-act="fresh">新会话</button></span>',
         '<span class="dbg-chip"><button data-act="drawer">更多</button></span>',
+      '</div>',
+      '<div class="dbg-auth" style="display:none;padding:8px 10px 10px">',
+        '<div class="dbg-auth-text" style="font-size:12px;line-height:1.55;margin-bottom:8px"></div>',
+        '<div style="display:flex;gap:6px">',
+          '<input class="dbg-token" type="text" placeholder="粘贴 bridge token" style="flex:1;min-width:0;border:1px solid rgba(128,128,128,.45);border-radius:8px;background:transparent;color:inherit;padding:6px 8px;font-size:12px;outline:0">',
+          '<button data-act="save-token" style="border:0;background:#1f6feb;color:#fff;border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer">保存并重试</button>',
+        '</div>',
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">',
+          '<button data-act="copy-start" style="border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit;border-radius:8px;padding:4px 10px;font-size:12px;cursor:pointer">复制启动命令</button>',
+          '<button data-act="retry" style="border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit;border-radius:8px;padding:4px 10px;font-size:12px;cursor:pointer">重试</button>',
+        '</div>',
       '</div>',
       '<div class="dbg-offline" style="display:none;padding:8px 10px 10px">',
         '<div class="dbg-off-text" style="font-size:12px;line-height:1.5;margin-bottom:8px">本地桥接未启动</div>',
@@ -586,9 +602,20 @@
         return;
       }
       if (act === 'retry') { poll(); return; }
+      if (act === 'save-token') {
+        var box = dock.querySelector('.dbg-token');
+        var val = box ? String(box.value || '').trim() : '';
+        if (!val) { toast('先粘贴 token（doubao-gui bridge 会打印）', 'warn'); return; }
+        set(K.token, val);
+        S.needToken = false;
+        S.tokenWrong = false;
+        toast('token 已保存，正在重连');
+        poll();
+        return;
+      }
       if (act === 'fill-token') {
-        var tk = window.prompt('填 bridge token（GUI 启动时会打印）', token() || '');
-        if (tk != null) { set(K.token, tk.trim()); poll(); }
+        var input = dock.querySelector('.dbg-token');
+        if (input) { input.focus(); if (input.select) input.select(); }
         return;
       }
       if (act === 'min') {
@@ -746,15 +773,27 @@
     if (!dock) return;
     dock.className = (isDark() ? 'dark' : 'light') + (S.collapsed ? ' collapsed' : '') + (S.offline ? ' offline' : '');
 
-    // 离线态：只留一条小提示，别抢官方输入框
+    // 三种降级态：缺 token / 连不上 / 正常。缺 token 优先，别让人去翻后端日志
     var offBox = dock.querySelector('.dbg-offline');
+    var authBox = dock.querySelector('.dbg-auth');
     var bodyBox = dock.querySelector('.dbg-body');
     var chipsBox = dock.querySelector('.dbg-chips');
     var drawerBox = dock.querySelector('.dbg-drawer');
-    if (offBox) offBox.style.display = S.offline ? 'block' : 'none';
-    if (bodyBox) bodyBox.style.display = S.offline ? 'none' : '';
-    if (chipsBox) chipsBox.style.display = S.offline ? 'none' : '';
-    if (drawerBox && S.offline) drawerBox.style.display = 'none';
+    var shrink = S.offline || S.needToken;
+    if (authBox) authBox.style.display = S.needToken ? 'block' : 'none';
+    if (offBox) offBox.style.display = (S.offline && !S.needToken) ? 'block' : 'none';
+    if (bodyBox) bodyBox.style.display = shrink ? 'none' : '';
+    if (chipsBox) chipsBox.style.display = shrink ? 'none' : '';
+    if (drawerBox && shrink) drawerBox.style.display = 'none';
+    if (authBox && S.needToken) {
+      var authText = authBox.querySelector('.dbg-auth-text');
+      if (authText) {
+        authText.textContent = (token() ? 'token 不对（服务重启后可能重新生成）。' : '还没拿到 token。')
+          + '在 Termux 里执行 doubao-gui bridge 会打印 token 和带 token 的脚本地址，粘到下面点保存即可。';
+      }
+      var tkInput = authBox.querySelector('.dbg-token');
+      if (tkInput && !tkInput.value && token()) tkInput.value = token();
+    }
     if (offBox && S.offline) {
       var offText = offBox.querySelector('.dbg-off-text');
       if (offText) {
@@ -770,7 +809,9 @@
     if (dot) dot.classList.toggle('on', net.ok);
     if (meta) {
       if (!net.ok) {
-        meta.textContent = net.error || ('没连上 ' + BASE.replace('http://', ''));
+        meta.textContent = S.needToken
+          ? (token() ? 'token 不对 · 点一下重填' : '没填 token · 点一下粘贴')
+          : (net.error || ('没连上 ' + BASE.replace('http://', '')));
       } else {
         var parts = ['CLI ' + (d && d.version ? d.version : '?')];
         parts.push(net.latency + 'ms');
@@ -926,15 +967,25 @@
       S.data = (res && res.data) || null;
       if (S.data) { S.config = S.data; }
       if (!S.sessions.length) loadSessions();
+      if (S.needToken || S.tokenWrong) { S.needToken = false; S.tokenWrong = false; }
       if (S.offline) {
         S.offline = false;
         S.offlineSince = 0;
         toast('本地桥接已连上，接管输入框');
         dockGeometry();
       }
-    }).catch(function () {
+    }).catch(function (err) {
       S.data = null;
+      var status = err && err.status;
+      if (status === 401 || status === 403) {
+        // 0.1.22：token 问题单独一个态，别混成「连不上」，也别抢官方输入框
+        S.needToken = true;
+        S.tokenWrong = !!token();
+        S.offline = false;
+        return;
+      }
       rotateBase();  // 0.1.21：换一个候选端口再试（8989 ↔ 8765）
+      S.needToken = false;
       if (!S.offline) {
         S.offline = true;
         S.offlineSince = Date.now();

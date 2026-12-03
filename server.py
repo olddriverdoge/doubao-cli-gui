@@ -168,7 +168,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "服务端还没生成 bridge token，重启一次 doubao-gui"}, 503)
             return False
         if (self.headers.get("X-Doubao-Bridge") or "").strip() != token:
-            self._json({"ok": False, "error": "token 不对"}, 401)
+            self._json({"ok": False, "error": "token 不对",
+                        "hint": "去 Termux 跑 doubao-gui bridge 取 token，或在页面浮动条里直接粘"}, 401)
             return False
         return True
 
@@ -271,6 +272,38 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": False, "error": "缺少会话 ID"}
         return self.session.switch(cid)
 
+    def _web_token_denied(self) -> None:
+        """token 不对时别甩一行裸文本：浏览器里直接给一张照着做就能好的说明页。"""
+        hint = ("地址必须是 /api/web/userscript?t=<bridge_token>。"
+                "token 在 Termux 里执行 doubao-gui bridge 会打印，"
+                "也在服务启动日志的「桥接」那一行。")
+        accept = (self.headers.get("Accept") or "").lower()
+        if "text/html" in accept:
+            port = int(self.server.server_address[1])
+            html = (
+                "<!doctype html><meta charset='utf-8'>"
+                "<title>bridge token 不对</title>"
+                "<body style='font:15px/1.7 -apple-system,system-ui,sans-serif;"
+                "max-width:740px;margin:8vh auto;padding:0 22px;color:#222'>"
+                "<h2 style='margin:0 0 12px'>bridge token 不对</h2>"
+                "<p>%s</p>"
+                "<p>当前实例版本 <b>%s</b>，端口 <b>%d</b>。拿到 token 后打开：</p>"
+                "<pre style='background:#f4f5f7;padding:10px 12px;border-radius:8px;"
+                "white-space:pre-wrap'>http://127.0.0.1:%d/api/web/userscript?t=&lt;token&gt;</pre>"
+                "<p style='color:#666'>服务重启且 token 没持久化时会换一个，脚本要重新下载，"
+                "或在页面左下角的浮动条里重新粘一次。</p>"
+                "</body>" % (hint, core.VERSION, port, port)
+            )
+            body = html.encode("utf-8")
+            self.send_response(403)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self._json({"ok": False, "error": "forbidden: bad bridge token", "hint": hint}, 403)
+
     def _web_bridge_js(self) -> None:
         """带 token 的桥脚本：书签地址里一次写死，之后不用再手填。
 
@@ -280,12 +313,7 @@ class Handler(BaseHTTPRequestHandler):
         token = self._bridge_token()
         want = (parse_qs(urlparse(self.path).query).get("t") or [""])[0].strip()
         if not (token and want == token):
-            body = b"forbidden: bad bridge token"
-            self.send_response(403)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._web_token_denied()
             return
         target = os.path.join(WEB_DIR, "bridge.user.js")
         try:
@@ -317,12 +345,7 @@ class Handler(BaseHTTPRequestHandler):
         token = self._bridge_token()
         want = (parse_qs(urlparse(self.path).query).get("t") or [""])[0].strip()
         if not (token and want == token):
-            body = b"forbidden: bad bridge token"
-            self.send_response(403)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._web_token_denied()
             return
         target = os.path.join(WEB_DIR, "bridge.user.js")
         try:

@@ -76,7 +76,9 @@ doubao-gui start   # 完整服务，默认 127.0.0.1:8765（含自建前端页�
 # 直接落盘成 doubao-bridge.user.js
 ```
 
-`<你的 token>` 在启动日志和设置页里都有（配置项 `bridge_token`，首次启动自动生成）。脚本头部会把 token 内联进 `window.__DBG_BRIDGE_TOKEN__`，所以装完不用再手填。
+`<你的 token>` 在启动日志和设置页里都有（配置项 `bridge_token`，首次启动自动生成），`doubao-gui bridge` 会把 token 和带 token 的地址一起打印出来。脚本头部会把 token 内联进 `window.__DBG_BRIDGE_TOKEN__`，所以从这个地址装的脚本不用再手填。
+
+要是打开脚本地址看到的是一行 `forbidden: bad bridge token`——那是把 `?t=` 丢了、token 过期，或者服务重启后换了 token。0.1.22 起这种地址在浏览器里会直接回一页说明（写着 token 从哪拿、该访问哪个 URL），不会只留一行裸文本。
 
 3) 油猴里安装 `doubao-bridge.user.js`（Kiwi / Edge / Firefox / Quetta 任选一个支持用户脚本的浏览器），然后打开 `https://www.doubao.com`。左下角出现状态条就说明接管成功。
 
@@ -189,6 +191,12 @@ python -m venv .venv
 **状态条一直显示「待审批」**
 0.1.20 之前有这毛病：自动批准后只清了 `approval`，没把 `status` 从 `approval` 退回 `running`，而且整轮里只有 `stop()` 会推 `turn_update`，阶段文字进轮次后就冻住了。现在三处都收口了：自动批准时复位、`turn_update` 兜底复位、泵循环阶段一变化就推送（同阶段不重复广播，避免审批被发两遍）。
 
+**`forbidden: bad bridge token` / 脚本没自动填 token**
+
+三种原因，按顺序排：① 打开脚本地址时没带 `?t=<token>`；② 下的是 GitHub 上的裸 `bridge.user.js`，里面没有内联 token；③ 服务重启后 token 变了，旧脚本还在用旧的。
+
+0.1.22 起注入端会区分「token 不对」和「服务没起」：token 问题不再缩成一条「没连上」，而是直接在浮动条里展开一个输入框——粘上 token、点「保存并重试」就能接上，不用回 Termux 翻日志，也不用重装脚本。旁边还有「复制启动命令」，服务真没起时一键复制 `doubao-gui serve`。
+
 **出现 `terminated`**
 那是 Node undici 在 SSE 断连时抛的，**不等于服务端取消了任务**。点「续等」，不要重发同一条，否则会多跑一轮。
 
@@ -224,6 +232,7 @@ termux-reload-settings
 ```bash
 python3 tests/test_api.py        # 真起服务 + mock CLI，纯控制台验收
 python3 tests/test_v20.py        # 状态机：审批不能卡在「待审批」
+python3 tests/test_v22.py        # token：403 说明页 + 浮动条内联填 token
 python3 tools/make_icons.py      # 重新生成 PWA 图标
 ```
 
