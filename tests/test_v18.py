@@ -51,7 +51,7 @@ class Core18Case(unittest.TestCase):
         self.session = core.Session(_config(self.tmp), lambda event: None)
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.28")
+        self.assertEqual(core.VERSION, "0.1.29")
 
     def test_bridge_state_carries_cli_options(self) -> None:
         """输入框要靠这些字段把 CLI 全量选项铺出来。"""
@@ -82,7 +82,7 @@ class Core18Case(unittest.TestCase):
         path = os.path.join(ROOT, "web", "bridge.user.js")
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
-        self.assertIn("@version      0.1.28", text)
+        self.assertIn("@version      0.1.29", text)
         self.assertIn("__DBG_BRIDGE_TOKEN__", text)
         for marker in ("dbg-dock", "dbg-input", 'data-k="model"', 'data-k="reasoning"',
                        'data-k="permission"', 'data-k="workspace"', 'data-k="timeout"',

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.28：上一轮卡死不该把人锁死——能接管就接管，能杀就杀，按钮颜色不许骗人。"""
+"""0.1.29：上一轮卡死不该把人锁死——能接管就接管，能杀就杀，按钮颜色不许骗人。"""
 import os
 import sys
 import tempfile
@@ -113,8 +113,8 @@ class ScriptCase(unittest.TestCase):
             self.text = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.28")
-        self.assertIn("// @version      0.1.28", self.text)
+        self.assertEqual(core.VERSION, "0.1.29")
+        self.assertIn("// @version      0.1.29", self.text)
 
     def test_force_retry(self) -> None:
         self.assertIn("function postSend(payload, retried)", self.text)
@@ -123,7 +123,7 @@ class ScriptCase(unittest.TestCase):
 
     def test_button_color_is_honest(self) -> None:
         """模式键不许只看 mode()，断线和回退都要变灰/变黄。"""
-        self.assertIn("接管中·已回退", self.text)
+        self.assertIn("接管中·上次失败", self.text)
         self.assertIn("S.lastFallback", self.text)
 
 

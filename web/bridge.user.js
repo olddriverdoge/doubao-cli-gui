@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.28
+// @version      0.1.29
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -249,6 +249,16 @@
     });
   }
 
+  // 0.1.29：接管失败绝不回退官方。回退等于同一条消息在云端又跑一遍，
+  // 会话、计费、历史全是双重，风险比「这条没发出去」高得多。
+  function failSend(reason, text) {
+    S.lastError = String(reason || '发送失败');
+    S.lastText = String(text || '');
+    S.lastFallback = Date.now();
+    toast('这条没有发出去：' + S.lastError + '（点下方「重发」重试）', 'warn');
+    paint();
+  }
+
   function takeover(rawFetch, ctx, args, body) {
     var p = parseSendBody(body);
     if (!p.text) return null;
@@ -263,10 +273,10 @@
     if (cid) { payload.conversationId = cid; payload.expectCid = cid; }
     else if (S.fresh) payload.fresh = true;      // 只有明确点了「新会话」才新建
     else {
-      // 0.1.28：认不出会话就别猜，交给官方，同时提示去浮动条选一个
-      toast('没认出当前会话，这条回退官方；先在浮动条「会话」里选一个并锁定', 'warn');
-      S.lastFallback = Date.now();
-      return rawFetch.apply(ctx, args);
+      // 0.1.29：认不出会话就不发，也不往官方丢
+      failSend('没认出当前会话，先在「会话」里选一个并锁定', p.text);
+      openCidPicker();
+      return emptyStream();
     }
     if (p.modelKey && !/^\d+$/.test(p.modelKey)) payload.model = p.modelKey;
 
@@ -277,10 +287,8 @@
     return postSend(payload).then(function (r) {
       takeoverPending = false;
       if (!r || !r.ok) {
-        S.lastFallback = Date.now();
-        toast('本地未接管（' + ((r && r.error) || '无响应') + '），已回退官方', 'warn');
-        paint();
-        return rawFetch.apply(ctx, args);
+        failSend((r && (r.error || r.hint)) || '本机没受理', p.text);
+        return emptyStream();
       }
       if (cid && r.conversationId && String(r.conversationId) !== String(cid)) {
         // 0.1.27：本地跑到了别的会话，别跳转，也别装作成功
@@ -289,16 +297,16 @@
         pollSoon();
         return emptyStream();
       }
+      S.lastError = '';
+      S.lastText = '';
       toast('已交给本地 CLI：run ' + (r.runId || '-'));
       paint();
       setTimeout(function () { jump(r.conversationId || cid); }, 2200);
       return emptyStream();
     }).catch(function (e) {
       takeoverPending = false;
-      S.lastFallback = Date.now();
-      toast('桥接异常（' + String(e).slice(0, 50) + '），已回退官方', 'warn');
-      paint();
-      return rawFetch.apply(ctx, args);
+      failSend('连不上本机服务（' + String(e).slice(0, 60) + '）', p.text);
+      return emptyStream();
     });
   }
 
@@ -314,7 +322,7 @@
 
       if (method !== 'GET' && mode() === 'bridge' && isStop(url)) localStop();
 
-      if (hit && rawBody && mode() === 'bridge') {
+      if (hit && rawBody && mode() === 'bridge' && net.ok) {
         var taken = takeover(rawFetch, this, arguments, rawBody);
         if (taken) return taken;
       }
@@ -690,6 +698,12 @@
         return;
       }
       if (act === 'retry') { poll(); return; }
+      if (act === 'retry-send') {
+        var box = dock.querySelector('.dbg-input');
+        if (box && S.lastText) box.value = S.lastText;
+        sendText();
+        return;
+      }
       if (act === 'save-token') {
         var box = dock.querySelector('.dbg-token');
         var val = box ? String(box.value || '').trim() : '';
@@ -824,10 +838,11 @@
     postSend(body).then(function (r) {
       S.busy = false;
       if (!r || !r.ok) {
-        if (r && r.hint) toast(r.hint, 'warn');
-        else toast('没发出去：' + ((r && r.error) || '无响应'), 'warn');
+        failSend((r && (r.error || r.hint)) || '无响应', text);
         ta.value = text;
       } else {
+        S.lastError = '';
+        S.lastText = '';
         if (S.fresh) { S.fresh = false; set(K.fresh, '0'); }
         toast('已交给本地 CLI：run ' + (r.runId || '（新会话待回填）'));
       }
@@ -836,8 +851,7 @@
     }).catch(function (e) {
       S.busy = false;
       ta.value = text;
-      toast('连不上本机服务：' + (e.message || e), 'warn');
-      paint();
+      failSend('连不上本机服务：' + (e.message || e), text);
     });
   }
 
@@ -979,11 +993,11 @@
       var fellBack = S.lastFallback && (Date.now() - S.lastFallback < 300000);
       // 0.1.26：以前只要模式是 bridge 就染蓝，服务断了、上一条回退官方了也一样，
       // 看着像「已接管」其实根本没走本地。现在颜色跟着真实状态走。
-      modeBtn.textContent = !isBridge ? '探针' : (fellBack ? '接管中·已回退' : '接管中');
+      modeBtn.textContent = !isBridge ? '探针' : (fellBack ? '接管中·上次失败' : '接管中');
       modeBtn.style.color = !isBridge ? ''
         : ((S.offline || S.needToken || !net.ok) ? '#8b949e' : (fellBack ? '#d29922' : '#3fb950'));
       modeBtn.title = !isBridge ? '当前是探针：只记录请求，不接管'
-        : (fellBack ? '上一条消息回退给官方了（点这里看详情）' : '页面发送会交给本机 CLI');
+        : (fellBack ? '上一条没发出去，原因见浮条提示' : '页面发送会交给本机 CLI');
     }
 
     // 会话
@@ -1111,6 +1125,18 @@
       if (d && d.stalled) {
         warn.style.display = 'block';
         warn.innerHTML = '云端还在跑、本地已退出，页面会一直转圈。点这续等：<button data-act="resume" style="margin-left:6px;border:0;border-radius:8px;padding:3px 8px;background:#bf8700;color:#fff;font-size:12px;cursor:pointer">续等</button>';
+      } else if (S.lastError) {
+        // 0.1.29：失败就明说，并把重发按钮摆出来，不用去翻后台日志
+        warn.style.display = 'block';
+        warn.textContent = '';
+        var span = document.createElement('span');
+        span.textContent = '这条没发出去：' + S.lastError + ' ';
+        var again = document.createElement('button');
+        again.setAttribute('data-act', 'retry-send');
+        again.textContent = '重发';
+        again.style.cssText = 'margin-left:6px;border:0;border-radius:8px;padding:3px 10px;background:#d1242f;color:#fff;font-size:12px;cursor:pointer';
+        warn.appendChild(span);
+        warn.appendChild(again);
       } else {
         warn.style.display = 'none';
       }
