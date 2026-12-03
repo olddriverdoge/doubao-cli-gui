@@ -221,11 +221,19 @@ python -m venv .venv
 - **接管中**（默认）：页面的发送被拦下来，交给本地 CLI 前台跑（`--wait`），跑完跳回会话页。
 - **探针**：只包一层 `fetch`/`XHR` 记录 URL、body、响应片段和 SSE 帧，攒够就 `POST /api/web/capture` 落到 `web-capture/*.json`，**不改变任何行为**。
 
-0.1.24 起默认就是接管中。以前的默认值是探针，装完不点那一下，消息其实走的是云端，本地 CLI 一份没跑，看起来却「一切正常」——这是最容易误判的地方。确认当前值：`localStorage['dbg.bridge.mode']`（`probe` / `bridge`）。这个键原本在右上角，紧挨着「—」收起键，容易误触，现在挪到了底部 chip 行。
+0.1.25 起默认就是接管中。以前的默认值是探针，装完不点那一下，消息其实走的是云端，本地 CLI 一份没跑，看起来却「一切正常」——这是最容易误判的地方。确认当前值：`localStorage['dbg.bridge.mode']`（`probe` / `bridge`）。这个键原本在右上角，紧挨着「—」收起键，容易误触，现在挪到了底部 chip 行。
 
 **点了页面上的停止，本机还在跑？**
 
 官方那个停止按钮只把云端那一轮标记停掉，注入端以前没管它，本地 CLI 会照旧跑完。0.1.24 起命中停止类请求（`stop`/`cancel`/`abort`/`interrupt`，且不是发往本机接口的）时会顺手调一次 `/api/web/stop`，2 秒内去抖，两边一起停。浮动条自己的停止按钮走的是同一条接口：先 `sessions stop --run` 让服务端标记，再收掉本地进程。
+
+**消息发到了别的会话里（0.1.25 修）**
+
+0.1.24 默认接管之后暴露出来的：注入端以前只从请求体里抠 `client_meta.conversation_id`，抠不到就当成「新会话」→ 本地 CLI 开了新会话，你明明在 A 会话里发的话，结果落在 B。
+
+0.1.25 改成三层兜底：① 请求体里多认几个字段（`client_meta.conversation_id/conversationId`、`option.conversation_id`、`conversation_id/chat_id/session_id` 正则兜底）；② **地址栏 `/chat/<id>` 就是会话 id**，请求体里没有也照样用；③ 只有地址里也没有 id（真·新会话页）才 `fresh: true`。跑完回跳也用同一个 cid，不会再跳到别处。
+
+顺带修了「上一轮还没结束，排队请稍后」：以前只要 `status` 停在 `running/approval` 就一律拦住，哪怕那一轮进程早死了（页面关掉、连接断了），会话就永久锁死只能重启服务。现在先看进程活没活（`Runner.alive()`），死了就自动清成空闲再放行。
 
 **收起来了又自己弹回来**
 

@@ -29,7 +29,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.24"
+VERSION = "0.1.25"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -201,6 +201,19 @@ class Runner:
         self.on_event = on_event
         self.turn: Optional[Turn] = None
         self.lock = threading.Lock()
+
+    def alive(self) -> bool:
+        """当前这一轮还有活进程吗？状态卡在 running 时用它区分「真在跑」和「早就死了」。"""
+        turn = self.turn
+        if turn is None or getattr(turn, "finished", False):
+            return False
+        term = getattr(turn, "term", None)
+        if term is None:
+            return False
+        try:
+            return term.poll() is None
+        except Exception:
+            return False
 
     # -- 命令构建
 
@@ -1001,11 +1014,27 @@ class Session:
 
     # -- 发送
 
+    def clear_stale(self) -> bool:
+        """0.1.25：状态还写着 running/approval，但那一轮其实早没了（页面关了、连接断了）。
+
+        以前这种情况会把会话永久锁死，页面再发消息只会拿到「上一轮还没结束」，只能重启服务。
+        """
+        if self.status not in ("running", "approval"):
+            return False
+        if self.runner.alive():
+            return False
+        self.status = "idle"
+        self.phase = "空闲"
+        self.approval = None
+        self.pending = None
+        self.emit(self._status_event())
+        return True
+
     def send(self, text: str) -> dict:
         text = (text or "").strip()
         if not text:
             return {"ok": False, "error": "消息不能为空"}
-        if self.status in ("running", "approval"):
+        if self.status in ("running", "approval") and not self.clear_stale():
             return {"ok": False, "error": "上一轮还没结束"}
         self.pending = None
         self.stalled = False

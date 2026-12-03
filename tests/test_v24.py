@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.24（在 0.1.22 基线上重做）：默认接管、模式按钮离缩起键远一点、官方停止同步本地、端口统一 8989。"""
+"""0.1.25（在 0.1.22 基线上重做）：默认接管、模式按钮离缩起键远一点、官方停止同步本地、端口统一 8989。"""
 import os
 import sys
 import unittest
@@ -53,8 +53,8 @@ class ScriptCase(unittest.TestCase):
             self.text = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.24")
-        self.assertIn("// @version      0.1.24", self.text)
+        self.assertEqual(core.VERSION, "0.1.25")
+        self.assertIn("// @version      0.1.25", self.text)
 
     def test_single_port(self) -> None:
         self.assertIn("var DEFAULT_BASES = ['http://127.0.0.1:8989'];", self.text)

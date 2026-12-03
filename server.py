@@ -202,7 +202,8 @@ class Handler(BaseHTTPRequestHandler):
         if not text:
             return {"ok": False, "error": "消息不能为空"}
         session = self.session
-        if session.status in ("running", "approval"):
+        # 0.1.25：先看看上一轮是不是僵尸状态（进程早没了），是就清掉，别让页面一直发不进来
+        if session.status in ("running", "approval") and not session.clear_stale():
             return {"ok": False, "busy": True, "error": "上一轮还没结束，排队请稍后"}
         if payload.get("fresh"):
             # 页面开了新会话：chat 会话不能接 work 任务（CLI 会报 requires --mode work）

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.24
+// @version      0.1.25
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -178,8 +178,16 @@
         var t = b && b.content && b.content.text_block && b.content.text_block.text;
         if (t) out.text += (out.text ? '\n' : '') + t;
       });
-      out.cid = (obj.client_meta || {}).conversation_id || '';
-      var opt = obj.option || {};
+      var meta = obj.client_meta || {};
+      var opt = (obj.option || {});
+      out.cid = meta.conversation_id || meta.conversationId
+        || obj.conversation_id || obj.conversationId
+        || opt.conversation_id || opt.conversationId
+        || (obj.extra || {}).conversation_id || '';
+      if (!out.cid) {
+        var m = String(body).match(/"(?:conversation_?[iI]d|chat_?id|session_?id)"\s*:\s*"(\d{6,})"/);
+        if (m) out.cid = m[1];
+      }
       out.needCreate = !!opt.need_create_conversation;
       if (typeof opt.agent_mode === 'number') out.agentMode = opt.agent_mode;
       var mc = opt.model_config || {};
@@ -187,6 +195,13 @@
       if (mc.reasoning_effort != null) out.effort = String(mc.reasoning_effort);
     } catch (e) {}
     return out;
+  }
+
+  // 0.1.25：页面地址就是最可信的会话来源。以前只从请求体里抠 client_meta.conversation_id，
+  // 抠不到就当成「新会话」→ 消息落到另一个会话里。
+  function cidFromUrl() {
+    var m = String(location.pathname || '').match(/\/chat\/(\d{6,})/);
+    return m ? m[1] : '';
   }
 
   function emptyStream() {
@@ -207,9 +222,10 @@
   function takeover(rawFetch, ctx, args, body) {
     var p = parseSendBody(body);
     if (!p.text) return null;
+    var cid = p.cid || cidFromUrl();
     var payload = { text: p.text, mode: p.agentMode === 2 ? 'chat' : 'work' };
-    if (p.cid) payload.conversationId = p.cid;
-    if (p.needCreate || !p.cid) payload.fresh = true;
+    if (cid) payload.conversationId = cid;
+    else payload.fresh = true;   // 地址里也没有 id，才是真的新会话
     if (p.modelKey && !/^\d+$/.test(p.modelKey)) payload.model = p.modelKey;
 
     takeoverPending = true;
@@ -225,7 +241,7 @@
       }
       toast('已交给本地 CLI：run ' + (r.runId || '-'));
       paint();
-      setTimeout(function () { jump(r.conversationId || p.cid); }, 2200);
+      setTimeout(function () { jump(r.conversationId || cid); }, 2200);
       return emptyStream();
     }).catch(function (e) {
       takeoverPending = false;
