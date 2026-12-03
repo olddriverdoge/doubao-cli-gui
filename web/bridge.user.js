@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.26
+// @version      0.1.27
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -235,9 +235,15 @@
   function takeover(rawFetch, ctx, args, body) {
     var p = parseSendBody(body);
     if (!p.text) return null;
-    var cid = p.cid || cidFromUrl();
+    // 0.1.27：地址栏优先。页面地址是唯一不可能骗人的会话来源，
+    // 请求体里的 client_meta 可能缺字段、也可能是上一页的残留。
+    var urlCid = cidFromUrl();
+    var cid = urlCid || p.cid;
+    if (urlCid && p.cid && String(p.cid) !== String(urlCid)) {
+      toast('页面在 ' + urlCid.slice(-6) + '、请求体写的是 ' + String(p.cid).slice(-6) + '，按地址走', 'warn');
+    }
     var payload = { text: p.text, mode: p.agentMode === 2 ? 'chat' : 'work', supersede: true };
-    if (cid) payload.conversationId = cid;
+    if (cid) { payload.conversationId = cid; payload.expectCid = cid; }
     else payload.fresh = true;   // 地址里也没有 id，才是真的新会话
     if (p.modelKey && !/^\d+$/.test(p.modelKey)) payload.model = p.modelKey;
 
@@ -252,6 +258,13 @@
         toast('本地未接管（' + ((r && r.error) || '无响应') + '），已回退官方', 'warn');
         paint();
         return rawFetch.apply(ctx, args);
+      }
+      if (cid && r.conversationId && String(r.conversationId) !== String(cid)) {
+        // 0.1.27：本地跑到了别的会话，别跳转，也别装作成功
+        toast('本机跑到了别的会话（' + String(r.conversationId).slice(-6) + ' ≠ ' + String(cid).slice(-6) + '），这条没算数', 'warn');
+        paint();
+        pollSoon();
+        return emptyStream();
       }
       toast('已交给本地 CLI：run ' + (r.runId || '-'));
       paint();
@@ -747,8 +760,9 @@
     var text = (ta.value || '').trim();
     if (!text) return;
     var body = { text: text, supersede: true };
-    var cid = (S.data && S.data.conversationId) || '';
-    if (cid && !S.fresh) body.conversationId = cid;
+    // 0.1.27：浮动条发消息也认地址栏，别用本地缓存的会话覆盖页面当前会话
+    var cid = cidFromUrl() || (S.data && S.data.conversationId) || '';
+    if (cid && !S.fresh) { body.conversationId = cid; body.expectCid = cid; }
     if (S.fresh || !cid) body.fresh = true;
     if (S.config) {
       if (S.config.mode) body.mode = S.config.mode;

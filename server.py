@@ -214,6 +214,14 @@ class Handler(BaseHTTPRequestHandler):
             switched = session.switch(cid)
             if not switched.get("ok"):
                 return switched
+            # 0.1.27：页面说在 A 会话，本地就必须真的是 A，差一个字符都不发
+            if session.conversation_id != cid:
+                return {
+                    "ok": False,
+                    "error": "本地会话没切过去（%s ≠ %s），这一条没发，避免落错会话" % (session.conversation_id, cid),
+                    "expectCid": cid,
+                    "actualCid": session.conversation_id,
+                }
         changed = False
         model_value = payload.get("model")
         if isinstance(model_value, str) and model_value.strip().isdigit():
