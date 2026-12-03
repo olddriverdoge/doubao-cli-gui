@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.38
+// @version      0.1.39
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.38';
+  var SCRIPT_VERSION = '0.1.39';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -250,6 +250,41 @@
     if (!cid) return '';
     var hit = (S.sessions || []).filter(function (s) { return String(s.id) === String(cid); })[0];
     return hit ? String(hit.title || hit.id) : '';
+  }
+
+  // 0.1.39：以前下拉直接拿 CLI 存的名字，而 CLI 给新会话的默认标题就是「新会话」，
+  // 于是明明认出了页面会话，界面上还是一行「新会话」，看着像没识别。
+  // 现在：CLI 标题是占位词就换页面标题，并且永远带会话号尾 6 位，能一眼核对。
+  var GENERIC_TITLES = ['新会话', '新对话', '豆包', 'doubao', 'Doubao', '未命名', 'untitled'];
+
+  function isGenericTitle(s) {
+    var v = String(s || '').replace(/\s+/g, '');
+    if (!v) return true;
+    return GENERIC_TITLES.some(function (g) { return v === g; });
+  }
+
+  function pageTitle() {
+    var raw = String(document.title || '');
+    // 官方标题形如「xxx - 豆包」「xxx | 豆包」
+    var cut = raw.split(/\s[-|·]\s/)[0];
+    var v = cut.replace(/\s+/g, ' ').trim();
+    return isGenericTitle(v) ? '' : v.slice(0, 18);
+  }
+
+  function cidLabel(cid) {
+    if (!cid) return '';
+    var tail = String(cid).slice(-6);
+    var name = cidTitle(cid);
+    if (isGenericTitle(name)) name = pageTitle();
+    if (!name) name = '会话';
+    return name + ' · ' + tail;
+  }
+
+  function cidSource() {
+    if (cidFromUrl()) return 'url';
+    if (learnedCid) return 'learned';
+    if (lockedCid()) return 'locked';
+    return 'none';
   }
 
   // 0.1.35：以前这里返回一个「立刻关闭的空流」。官方页面的发送逻辑看到流一开就断，
@@ -681,7 +716,8 @@
         '<button class="dbg-send" data-act="send" title="发送">➤</button>',
       '</div>',
       '<div class="dbg-chips">',
-        '<span class="dbg-chip"><span class="lab">会话</span><select data-k="cid"></select></span>',
+        '<span class="dbg-chip"><span class="lab">会话</span><select data-k="cid"></select>'
+          + '<button data-act="rescan" title="重新读一次地址栏，看看为什么认不出会话">定位</button></span>',
         '<span class="dbg-chip"><span class="lab">模式</span><select data-k="mode">',
           '<option value="work">work</option><option value="chat">chat</option></select></span>',
         '<span class="dbg-chip"><span class="lab">模型</span><select data-k="model"></select></span>',
@@ -819,6 +855,25 @@
       if (act === 'fresh') {
         S.fresh = !S.fresh;
         set(K.fresh, S.fresh ? '1' : '0');
+        paint();
+        return;
+      }
+      if (act === 'rescan') {
+        // 把判断依据直接说出来，省得猜「到底认没认出来」
+        var u = String(location.pathname || '/');
+        var got = cidFromUrl();
+        if (got) {
+          toast('地址 ' + u.slice(0, 40) + ' → 会话 ' + got.slice(-6));
+        } else if (learnedCid) {
+          toast('地址没有会话号，用页面请求学到的 ' + String(learnedCid).slice(-6));
+        } else if (lockedCid()) {
+          toast('地址没有会话号，用你锁定的 ' + String(lockedCid()).slice(-6));
+        } else {
+          toast('地址 ' + u + ' 里没有会话号，请手动选一个', 'warn');
+          var pick = dock.querySelector('select[data-k="cid"]');
+          if (pick) { try { pick.focus(); pick.click(); } catch (e) {} }
+        }
+        cidSelReset();
         paint();
         return;
       }
@@ -1000,6 +1055,11 @@
     return o;
   }
 
+  function cidSelReset() {
+    var sel = dock && dock.querySelector('select[data-k="cid"]');
+    if (sel) sel.__sig = '';
+  }
+
   function paint() {
     if (!dock) return;
     dock.className = (isDark() ? 'dark' : 'light') + (S.collapsed ? ' collapsed' : '') + (S.offline ? ' offline' : '');
@@ -1055,10 +1115,7 @@
           }
           var showCid = currentCid();
           if (!showCid) parts.push('会话 未识别 ' + String(location.pathname || '/').slice(0, 24));
-          if (showCid) {
-            var title = cidTitle(showCid);
-            parts.push('会话 ' + (title ? title.slice(0, 10) : String(showCid).slice(-6)));
-          }
+          else parts.push('会话 ' + cidLabel(showCid));
           if (d.runId) parts.push('run ' + String(d.runId).slice(-6));
         }
         meta.textContent = parts.join(' · ');
@@ -1083,22 +1140,31 @@
     if (cidSel) {
       var cur = currentCid();
       var want = cur || '__pick__';
-      var sig = S.sessions.map(function (s) { return s.id; }).join(',') + '|' + want;
+      var sig = S.sessions.map(function (s) { return s.id; }).join(',') + '|' + want
+        + '|' + pageTitle() + '|' + cidSource();
       if (cidSel.__sig !== sig) {
         cidSel.__sig = sig;
         cidSel.innerHTML = '';
-        if (!cur) cidSel.appendChild(opt('__pick__', '未识别 · 请选择', '__pick__'));
+        if (!cur) {
+          // 认不出就明说「请选择」，不要假装是个会话
+          cidSel.appendChild(opt('__pick__', '未识别 · 请选择会话', '__pick__'));
+        } else {
+          // 当前会话永远排第一，并带尾 6 位，防止「看着像这个、其实发到那个」
+          cidSel.appendChild(opt(cur, (cidSource() === 'locked' ? '🔒 ' : '✓ ') + cidLabel(cur), cur));
+        }
         S.sessions.forEach(function (s) {
-          cidSel.appendChild(opt(s.id, (s.title || s.id).slice(0, 14), want));
+          if (cur && String(s.id) === String(cur)) return;
+          cidSel.appendChild(opt(s.id, cidLabel(s.id), want));
         });
-        if (cur && !S.sessions.some(function (s) { return s.id === cur; })) {
-          cidSel.appendChild(opt(cur, '当前 ' + cur.slice(-6), cur));
-        }
-        if (cur && String(cur) === String(lockedCid()) && !cidFromUrl()) {
-          cidSel.appendChild(opt(cur, '🔒 ' + (cidTitle(cur) || cur.slice(-6)), cur));
-        }
         cidSel.appendChild(opt('__new__', '＋ 新会话', '__new__'));
       }
+      var src = cidSource();
+      cidSel.title = !cur
+        ? ('没认出会话：地址 ' + String(location.pathname || '/') + ' 里没有会话号；选一个并锁定')
+        : ('当前会话 ' + cur + '（来源：'
+          + ({ url: '地址栏', learned: '页面请求学到', locked: '你手动锁定' }[src] || src) + '）');
+      var chip = cidSel.closest ? cidSel.closest('.dbg-chip') : null;
+      if (chip) chip.classList.toggle('need', !cur);
     }
 
     // 模式/模型/推理/审批
@@ -1213,6 +1279,20 @@
         warn.style.background = '';
         warn.style.color = '';
         warn.innerHTML = '云端还在跑、本地已退出，页面会一直转圈。点这续等：<button data-act="resume" style="margin-left:6px;border:0;border-radius:8px;padding:3px 8px;background:#bf8700;color:#fff;font-size:12px;cursor:pointer">续等</button>';
+      } else if (!currentCid()) {
+        // 0.1.39：认不出会话必须显眼提示，别让人以为是「新会话」照发
+        warn.style.display = 'block';
+        warn.style.background = 'rgba(209,36,47,.16)';
+        warn.style.color = '#ffb4b4';
+        warn.textContent = '';
+        var noCid = document.createElement('span');
+        noCid.textContent = '没认出当前页面会话（地址里没有 /chat/<id>）。点「会话」选一个，选中即锁定。';
+        var locate = document.createElement('button');
+        locate.setAttribute('data-act', 'rescan');
+        locate.textContent = '定位';
+        locate.style.cssText = 'margin-left:6px;border:0;border-radius:8px;padding:3px 10px;background:#bf8700;color:#fff;font-size:12px;cursor:pointer';
+        warn.appendChild(noCid);
+        warn.appendChild(locate);
       } else if (S.lastError) {
         // 0.1.29：失败就明说，并把重发按钮摆出来，不用去翻后台日志
         warn.style.display = 'block';

@@ -46,8 +46,8 @@ class ScriptCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.38")
-        self.assertIn("var SCRIPT_VERSION = '0.1.38';", self.js)
+        self.assertEqual(core.VERSION, "0.1.39")
+        self.assertIn("var SCRIPT_VERSION = '0.1.39';", self.js)
 
     def test_single_instance_guard(self) -> None:
         self.assertIn("if (window.__DBG_BRIDGE_VER__) {", self.js)

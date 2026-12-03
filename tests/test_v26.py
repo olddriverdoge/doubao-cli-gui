@@ -113,8 +113,8 @@ class ScriptCase(unittest.TestCase):
             self.text = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.38")
-        self.assertIn("// @version      0.1.38", self.text)
+        self.assertEqual(core.VERSION, "0.1.39")
+        self.assertIn("// @version      0.1.39", self.text)
 
     def test_force_retry(self) -> None:
         self.assertIn("function postSend(payload, retried)", self.text)

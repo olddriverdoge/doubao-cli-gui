@@ -47,7 +47,7 @@ def _config(workspace: str) -> dict:
 
 class IdleCase(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.38")
+        self.assertEqual(core.VERSION, "0.1.39")
 
     def test_idle_seconds_counts_and_resets(self) -> None:
         """_touch() 之后空闲秒数必须归零，否则 watchdog 会误杀。"""
@@ -106,7 +106,7 @@ class Http19Case(unittest.TestCase):
     def test_ping_reports_version(self) -> None:
         status, text, _ = self._open("/api/web/ping")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(text)["version"], "0.1.38")
+        self.assertEqual(json.loads(text)["version"], "0.1.39")
 
 
 class BridgeFileCase(unittest.TestCase):
@@ -115,7 +115,7 @@ class BridgeFileCase(unittest.TestCase):
             self.text = fh.read()
 
     def test_version_header(self) -> None:
-        self.assertIn("// @version      0.1.38", self.text)
+        self.assertIn("// @version      0.1.39", self.text)
 
     def test_offline_ui_present(self) -> None:
         """离线时不能抢官方输入框：要有离线块，且 dockGeometry 里判 offline。"""

@@ -44,7 +44,7 @@ def _config(workspace: str) -> dict:
 
 class CookiePayloadCase(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.38")
+        self.assertEqual(core.VERSION, "0.1.39")
 
     def test_raw_header(self) -> None:
         self.assertEqual(server._cookie_payload("a=1; b=2"), "a=1; b=2")
