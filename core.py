@@ -29,13 +29,15 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.36"
+VERSION = "0.1.37"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
 )
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 SESSION_DIR = os.path.join(CONFIG_DIR, "sessions")
+
+_IS_TERMUX = bool(os.environ.get("PREFIX") and "com.termux" in str(os.environ.get("PREFIX")))
 
 DEFAULT_CONFIG = {
     "bin": "doubao",
@@ -44,7 +46,9 @@ DEFAULT_CONFIG = {
     #   bin = node.exe / python.exe
     #   binArgs = ["...\node_modules\@bytedance\doubao-cli\dist\index.js"]
     "binArgs": [],
-    "profile": "termux",
+    # 0.1.37：以前这里硬写 termux，Windows 上新建的配置也会带着它，
+    # 结果两边 --profile 一样、会话状态混在一起。现在按平台给默认值。
+    "profile": "termux" if _IS_TERMUX else "",
     "workspace": "",
     "mode": "work",
     "permission": "ask_risky",

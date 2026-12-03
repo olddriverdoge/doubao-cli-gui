@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.36：token 体验（页面里直接填，服务端 403 给可照做的说明页）。"""
+"""0.1.37：token 体验（页面里直接填，服务端 403 给可照做的说明页）。"""
 import json
 import os
 import sys
@@ -72,7 +72,7 @@ class TokenPageCase(unittest.TestCase):
             return exc.code, exc.read().decode("utf-8"), dict(exc.headers)
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.36")
+        self.assertEqual(core.VERSION, "0.1.37")
 
     def test_browser_gets_explanation_page(self) -> None:
         status, text, headers = self._open("/api/web/userscript", "text/html,application/xhtml+xml")
@@ -80,7 +80,7 @@ class TokenPageCase(unittest.TestCase):
         self.assertIn("text/html", headers.get("Content-Type", ""))
         self.assertIn("bridge token 不对", text)
         self.assertIn("doubao-gui bridge", text)
-        self.assertIn("0.1.36", text)
+        self.assertIn("0.1.37", text)
 
     def test_script_fetch_gets_json(self) -> None:
         status, text, headers = self._open("/api/web/userscript", "application/json")
@@ -108,7 +108,7 @@ class BridgeTokenUiCase(unittest.TestCase):
             self.text = fh.read()
 
     def test_version_header(self) -> None:
-        self.assertIn("// @version      0.1.36", self.text)
+        self.assertIn("// @version      0.1.37", self.text)
 
     def test_inline_token_panel(self) -> None:
         """缺 token 要在浮动条里就能填，不能只靠 window.prompt 或者看日志。"""

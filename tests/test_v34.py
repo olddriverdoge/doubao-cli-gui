@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.36：会话识别多源（路径/hash/query/页面请求），且绝不拿 CLI 会话冒充本页。"""
+"""0.1.37：会话识别多源（路径/hash/query/页面请求），且绝不拿 CLI 会话冒充本页。"""
 import os
 import sys
 import unittest
@@ -17,8 +17,8 @@ class CidCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.36")
-        self.assertIn("var SCRIPT_VERSION = '0.1.36';", self.js)
+        self.assertEqual(core.VERSION, "0.1.37")
+        self.assertIn("var SCRIPT_VERSION = '0.1.37';", self.js)
 
     def test_multi_source(self) -> None:
         self.assertIn("String(location.pathname || '') + String(location.hash || '') + String(location.search || '')", self.js)

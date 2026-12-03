@@ -117,6 +117,30 @@ status() {
   fi
 }
 
+cfg() {
+  # 0.1.37：只打印「同步得到 / 同步不到」相关的字段，token 打指纹不打原文。
+  cd "$APP_DIR" || return 1
+  python3 - <<'PY'
+import json
+import os
+import core
+
+rows = []
+config = core.load_config()
+rows.append(("config 文件", core.CONFIG_PATH))
+rows.append(("是否存在", "是" if os.path.isfile(core.CONFIG_PATH) else "否（还没起过服务）"))
+rows.append(("git 跟踪", "否（在 ~/.config 下，不进仓库）"))
+token = str(config.get("bridge_token") or "")
+rows.append(("bridge_token", (token[:4] + "…" + str(len(token)) + " 位") if token else "（空）"))
+for key in ("profile", "mode", "model", "permission", "reasoning", "timeout", "bin"):
+    value = config.get(key)
+    rows.append((key, value if value not in (None, "") else "-"))
+rows.append(("workspace", os.path.basename(str(config.get("workspace") or "").rstrip("/")) or "-"))
+for name, value in rows:
+    print("%-16s %s" % (name, value))
+PY
+}
+
 version() {
   CODE="$(sed -n 's/^VERSION *= *"\([^"]*\)".*/\1/p' "$APP_DIR/core.py" 2>/dev/null | head -n 1)"
   LIVE="$(python3 - "$PORT" <<'PY' 2>/dev/null
@@ -161,6 +185,9 @@ case "${1:-start}" in
   version)
     version
     ;;
+  cfg|config)
+    cfg
+    ;;
   start)
     start
     ;;
@@ -190,7 +217,7 @@ case "${1:-start}" in
     fi
     ;;
   *)
-    echo "用法：doubao-gui [start|stop|restart|status|version|bridge|serve|open|logs|run]"
+    echo "用法：doubao-gui [start|stop|restart|status|version|cfg|bridge|serve|open|logs|run]"
     exit 2
     ;;
 esac

@@ -227,6 +227,34 @@ python -m venv .venv
 
 官方那个停止按钮只把云端那一轮标记停掉，注入端以前没管它，本地 CLI 会照旧跑完。0.1.24 起命中停止类请求（`stop`/`cancel`/`abort`/`interrupt`，且不是发往本机接口的）时会顺手调一次 `/api/web/stop`，2 秒内去抖，两边一起停。浮动条自己的停止按钮走的是同一条接口：先 `sessions stop --run` 让服务端标记，再收掉本地进程。
 
+**配置到底同步没同步？（0.1.37）**
+
+`config.json` **从来不进 git**，它在仓库外面：
+
+```
+$XDG_CONFIG_HOME/doubao-cli-gui/config.json      # 默认 ~/.config/doubao-cli-gui/config.json
+```
+
+`git pull` 只会更新代码（`core.py`/`server.py`/`web/bridge.user.js` 等），不会带来任何配置。手机和电脑各自的配置是两份，互不影响——token、profile、模型、权限都是各自一份。
+
+查一台机器上现在是什么配置：
+
+```bash
+doubao-gui cfg
+```
+
+输出里 token 只打前 4 位和长度（`c084…16 位`），可以直接把两台机器的输出并排比，不会泄漏口令。要判断同步得对不对，看这几行：
+
+| 字段 | 应该怎样 |
+| --- | --- |
+| config 文件 | 各机器自己的路径，不在仓库里 |
+| git 跟踪 | 恒为「否」 |
+| profile | Termux 上 `termux`；Windows/桌面留空或 `default` |
+| workspace | 各自的目录名，不必一致 |
+| bridge_token | 两台通常不同，**不同才是正常的** |
+
+0.1.37 顺手改了默认值：`DEFAULT_CONFIG` 里的 `profile` 以前硬写 `termux`，Windows 上新建的配置也会带着它，导致两边 `--profile` 相同、会话状态容易混。现在只在真·Termux（`$PREFIX` 含 `com.termux`）上默认 `termux`，其它平台默认空。
+
 **能不能检测「两个客户端同时在线」？（0.1.36）**
 
 先说清楚边界：**App 和电脑客户端在不在线，本地 CLI 看不到**。云端不提供设备在线清单给 CLI，接口里也没有这个东西。所以脚本没法「提示你关掉 App」。
