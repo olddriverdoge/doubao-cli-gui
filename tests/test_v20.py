@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.33：运行中状态不能卡在「待审批」。"""
+"""0.1.34：运行中状态不能卡在「待审批」。"""
 import inspect
 import os
 import sys
@@ -53,7 +53,7 @@ def _bare_session(auto_approve=("*",)):
 
 class ApprovalStatusCase(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.33")
+        self.assertEqual(core.VERSION, "0.1.34")
 
     def test_auto_approve_returns_to_running(self) -> None:
         """自动批准后 status 必须是 running，否则前端整轮显示「待审批」。"""

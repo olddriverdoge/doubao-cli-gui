@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.33
+// @version      0.1.34
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.33';
+  var SCRIPT_VERSION = '0.1.34';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -218,9 +218,22 @@
 
   // 0.1.25：页面地址就是最可信的会话来源。以前只从请求体里抠 client_meta.conversation_id，
   // 抠不到就当成「新会话」→ 消息落到另一个会话里。
+  // 0.1.34：地址形态不止一种，路径、hash、query 都试；还认不出就由页面
+  // 自己的请求里学一个（learnCid），否则界面只能一直「未识别」。
   function cidFromUrl() {
-    var m = String(location.pathname || '').match(/\/chat\/(\d{6,})/);
-    return m ? m[1] : '';
+    var src = String(location.pathname || '') + String(location.hash || '') + String(location.search || '');
+    var m = src.match(/chat[\/#?]+(\d{6,})/);
+    if (m) return m[1];
+    var q = String(location.search || '').match(/[?&](?:conversation_?id|cid|chat_?id|session_?id)=(\d{6,})/i);
+    return q ? q[1] : '';
+  }
+
+  var learnedCid = '';
+  function learnCid(cid) {
+    var v = String(cid || '');
+    if (!v || v === learnedCid) return;
+    learnedCid = v;
+    paint();
   }
 
   // 0.1.28：地址栏认得出就用地址栏；认不出才用「手动选过的那个」，绝不默认新会话
@@ -228,7 +241,7 @@
     return String(get(K.cid, '') || '');
   }
   function currentCid() {
-    return cidFromUrl() || lockedCid();
+    return cidFromUrl() || learnedCid || lockedCid();
   }
   function lockCid(cid) {
     set(K.cid, cid || '');
@@ -357,6 +370,11 @@
       var watch = hit || /\/api\//.test(url);
 
       if (method !== 'GET' && mode() === 'bridge' && isStop(url)) localStop();
+
+      if (hit && rawBody && !cidFromUrl()) {
+        var seen = parseSendBody(rawBody);
+        if (seen.cid) learnCid(seen.cid);
+      }
 
       if (hit && rawBody && mode() === 'bridge' && net.ok) {
         var taken = takeover(rawFetch, this, arguments, rawBody);
@@ -863,7 +881,7 @@
     if (!text) return;
     var body = { text: text, supersede: true };
     // 0.1.28：地址栏 > 手动锁定 > 本地当前。三样都没有就不发，先让用户选
-    var cid = currentCid() || (S.data && S.data.conversationId) || '';
+    var cid = currentCid();
     if (!cid && !S.fresh) {
       toast('没认出当前会话，先在「会话」里选一个（选完会锁定）', 'warn');
       openCidPicker();
@@ -1021,12 +1039,11 @@
           } else {
             parts.push('空闲');
           }
-          var showCid = currentCid() || (d && d.conversationId) || '';
+          var showCid = currentCid();
+          if (!showCid) parts.push('会话 未识别 ' + String(location.pathname || '/').slice(0, 24));
           if (showCid) {
             var title = cidTitle(showCid);
             parts.push('会话 ' + (title ? title.slice(0, 10) : String(showCid).slice(-6)));
-          } else {
-            parts.push('会话 未识别');
           }
           if (d.runId) parts.push('run ' + String(d.runId).slice(-6));
         }
@@ -1050,7 +1067,7 @@
     // 会话
     var cidSel = dock.querySelector('select[data-k="cid"]');
     if (cidSel) {
-      var cur = currentCid() || (d && d.conversationId) || '';
+      var cur = currentCid();
       var want = cur || '__pick__';
       var sig = S.sessions.map(function (s) { return s.id; }).join(',') + '|' + want;
       if (cidSel.__sig !== sig) {
