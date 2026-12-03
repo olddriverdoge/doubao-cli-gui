@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import queue
@@ -60,6 +61,75 @@ def _dup_send(text: str, cid, inst) -> dict:
         "hint": "页面上可能同时跑着两份桥接脚本：刷新页面，只保留一种注入方式",
         "lastCid": last_cid,
     }
+
+
+SIBLINGS: list = []
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def _register_instance(port: int) -> list:
+    """0.1.36：同一台机器上是不是还跑着别的桥接服务。
+
+    App / 桌面客户端在不在线，本地 CLI 看不到；但「同一台机器两份服务」是
+    能查的，也是真正会把两边会话搅在一起的那种情况：两个进程都在 --wait，
+    谁接到谁就发，用户看到的就是「两个会话同时在动」。
+    """
+    lock = os.path.join(core.CONFIG_DIR, "server.lock")
+    me = {"pid": os.getpid(), "port": int(port), "at": time.time()}
+    rows = []
+    try:
+        with open(lock, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, list):
+            rows = [r for r in data if isinstance(r, dict)]
+    except (OSError, ValueError):
+        rows = []
+    alive = [r for r in rows if r.get("pid") != me["pid"] and _pid_alive(int(r.get("pid") or 0))]
+    try:
+        os.makedirs(core.CONFIG_DIR, exist_ok=True)
+        with open(lock, "w", encoding="utf-8") as handle:
+            json.dump(alive + [me], handle)
+    except OSError:
+        pass
+    return alive
+
+
+def _siblings_now() -> list:
+    """现读锁文件：后起的服务也能被已经跑着的那个看见。"""
+    lock = os.path.join(core.CONFIG_DIR, "server.lock")
+    try:
+        with open(lock, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    me = os.getpid()
+    out = []
+    for row in data if isinstance(data, list) else []:
+        if not isinstance(row, dict):
+            continue
+        pid = int(row.get("pid") or 0)
+        if pid and pid != me and _pid_alive(pid):
+            out.append(row)
+    return out
+
+
+def _unregister_instance() -> None:
+    lock = os.path.join(core.CONFIG_DIR, "server.lock")
+    try:
+        with open(lock, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        rows = [r for r in data if isinstance(r, dict) and r.get("pid") != os.getpid()]
+        with open(lock, "w", encoding="utf-8") as handle:
+            json.dump(rows, handle)
+    except (OSError, ValueError):
+        pass
 
 
 def _script_version() -> str:
@@ -510,6 +580,7 @@ class Handler(BaseHTTPRequestHandler):
                 "version": core.VERSION,
                 # 0.1.30：脚本自己的版本，用来判断「前端没变化」是没同步还是没生效
                 "script": _script_version(),
+                "siblings": _siblings_now(),
                 "tokenRequired": bool(self._bridge_token()),
                 "capture": True,
             })
@@ -526,6 +597,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             data = self.session.bridge_state()
             data["seen"] = _web_seen_snapshot()
+            data["siblings"] = _siblings_now()
             self._json({"ok": True, "data": data})
             return
         if path in ("/api/web/sessions", "/api/web/models"):
@@ -1454,6 +1526,17 @@ def serve(host: str, port: int, open_url: bool, bin_override: str = "", bin_args
         token = secrets.token_hex(8)
         config["bridge_token"] = token
         core.save_config(config)
+
+    global SIBLINGS
+    SIBLINGS = _register_instance(port)
+    atexit.register(_unregister_instance)
+    if SIBLINGS:
+        sys.stderr.write(
+            "警告：同一台机器上还有桥接服务在跑 pid=%s port=%s。\n"
+            "两个都活着会互相接管同一账号的消息，建议只留一个。\n"
+            % (",".join(str(r.get("pid")) for r in SIBLINGS),
+               ",".join(str(r.get("port")) for r in SIBLINGS))
+        )
 
     broker = Broker()
     session = core.Session(config, broker.publish)

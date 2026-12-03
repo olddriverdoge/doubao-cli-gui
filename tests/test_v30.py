@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.35：脚本自报版本，重注入先清旧界面——「前端没变化」不用再靠猜。"""
+"""0.1.36：脚本自报版本，重注入先清旧界面——「前端没变化」不用再靠猜。"""
 import os
 import sys
 import unittest
@@ -18,9 +18,9 @@ class ScriptCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.35")
-        self.assertIn("// @version      0.1.35", self.js)
-        self.assertIn("var SCRIPT_VERSION = '0.1.35';", self.js)
+        self.assertEqual(core.VERSION, "0.1.36")
+        self.assertIn("// @version      0.1.36", self.js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.36';", self.js)
 
     def test_global_marks(self) -> None:
         self.assertIn("window.__DBG_BRIDGE_VER__ = SCRIPT_VERSION;", self.js)
@@ -34,7 +34,7 @@ class ScriptCase(unittest.TestCase):
         self.assertIn("js ' + SCRIPT_VERSION", self.js)
 
     def test_ping_reports_script_version(self) -> None:
-        self.assertEqual(server._script_version(), "0.1.35")
+        self.assertEqual(server._script_version(), "0.1.36")
 
 
 if __name__ == "__main__":

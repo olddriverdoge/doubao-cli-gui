@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.35：地址栏是唯一可信的会话来源，本地 API 不许发到别的会话。"""
+"""0.1.36：地址栏是唯一可信的会话来源，本地 API 不许发到别的会话。"""
 import os
 import sys
 import unittest
@@ -19,8 +19,8 @@ class ScriptCase(unittest.TestCase):
             self.py = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.35")
-        self.assertIn("// @version      0.1.35", self.js)
+        self.assertEqual(core.VERSION, "0.1.36")
+        self.assertIn("// @version      0.1.36", self.js)
 
     def test_url_wins(self) -> None:
         self.assertIn("var urlCid = cidFromUrl();", self.js)
