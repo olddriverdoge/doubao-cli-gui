@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.37：同机多份桥接服务要在前端可见（App/桌面客户端在线与否本地看不到）。"""
+"""0.1.38：同机多份桥接服务要在前端可见（App/桌面客户端在线与否本地看不到）。"""
 import json
 import os
 import sys
@@ -42,8 +42,8 @@ class JsCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.37")
-        self.assertIn("var SCRIPT_VERSION = '0.1.37';", self.js)
+        self.assertEqual(core.VERSION, "0.1.38")
+        self.assertIn("var SCRIPT_VERSION = '0.1.38';", self.js)
 
     def test_banner(self) -> None:
         self.assertIn("d.siblings && d.siblings.length", self.js)

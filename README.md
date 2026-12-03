@@ -412,6 +412,18 @@ termux-reload-settings
 
 ---
 
+**测试不要再写真实配置（0.1.38）**
+
+`python3 -m unittest discover -s tests` 会直接写 `~/.config/doubao-cli-gui/config.json`——用例里有 `save_config()`，Windows 上那份配置就是这么被改成 `bin=missing-cli`、`token=test-token-0180` 的。
+
+从现在起用：
+
+```bash
+python3 tests/run_tests.py
+```
+
+它先把 `XDG_CONFIG_HOME` 指到一个临时目录再 import core，跑完即弃，真实配置一个字节都不动。
+
 ## 开发与测试
 
 ```bash

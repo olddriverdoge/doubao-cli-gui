@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.37：流不再秒断（页面不会把它当成失败自动重发）；同一句话在跑时不重复起任务。"""
+"""0.1.38：流不再秒断（页面不会把它当成失败自动重发）；同一句话在跑时不重复起任务。"""
 import os
 import sys
 import time
@@ -19,8 +19,8 @@ class StreamCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.37")
-        self.assertIn("var SCRIPT_VERSION = '0.1.37';", self.js)
+        self.assertEqual(core.VERSION, "0.1.38")
+        self.assertIn("var SCRIPT_VERSION = '0.1.38';", self.js)
 
     def test_stream_held_open(self) -> None:
         self.assertIn("bridge-alive", self.js)

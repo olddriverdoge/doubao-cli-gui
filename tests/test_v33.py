@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.37：不再自动整页跳会话——跳转会把书签注入的脚本一起刷掉。"""
+"""0.1.38：不再自动整页跳会话——跳转会把书签注入的脚本一起刷掉。"""
 import os
 import sys
 import unittest
@@ -17,9 +17,9 @@ class JumpCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.37")
-        self.assertIn("var SCRIPT_VERSION = '0.1.37';", self.js)
-        self.assertIn("// @version      0.1.37", self.js)
+        self.assertEqual(core.VERSION, "0.1.38")
+        self.assertIn("var SCRIPT_VERSION = '0.1.38';", self.js)
+        self.assertIn("// @version      0.1.38", self.js)
 
     def test_no_auto_navigation_after_send(self) -> None:
         self.assertNotIn("setTimeout(function () { jump(r.conversationId || cid); }", self.js)

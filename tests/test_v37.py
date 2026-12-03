@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.37：配置在 ~/.config 下、不进 git；profile 默认值按平台给，别把 termux 带到 Windows。"""
+"""0.1.38：配置在 ~/.config 下、不进 git；profile 默认值按平台给，别把 termux 带到 Windows。"""
 import os
 import sys
 import unittest
@@ -13,7 +13,7 @@ import core  # noqa: E402
 
 class ConfigCase(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.37")
+        self.assertEqual(core.VERSION, "0.1.38")
 
     def test_config_outside_repo(self) -> None:
         self.assertFalse(os.path.abspath(core.CONFIG_PATH).startswith(ROOT + os.sep))

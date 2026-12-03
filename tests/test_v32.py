@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.37：旧脚本带了会话号却没带 expectCid，宁可拒发也不落错会话。"""
+"""0.1.38：旧脚本带了会话号却没带 expectCid，宁可拒发也不落错会话。"""
 import os
 import sys
 import unittest
@@ -21,9 +21,9 @@ class RailCase(unittest.TestCase):
         self.assertIn("脚本没带会话核对信息（expectCid）", src)
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.37")
+        self.assertEqual(core.VERSION, "0.1.38")
         js = open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
-        self.assertIn("var SCRIPT_VERSION = '0.1.37';", js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.38';", js)
 
 
 if __name__ == "__main__":
