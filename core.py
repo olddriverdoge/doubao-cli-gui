@@ -29,7 +29,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.19"
+VERSION = "0.1.20"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -409,6 +409,15 @@ class Runner:
         for channel in term.channels:
             threading.Thread(target=reader, args=(channel,), daemon=True).start()
 
+        # 0.1.20：阶段一变就推一次 turn_update。
+        # 之前只有 stop() 会发这个事件，阶段文字进轮次后就冻在「待审批」不动了。
+        phase_seen = [turn.phase]
+
+        def sync_phase() -> None:
+            if turn.phase != phase_seen[0]:
+                phase_seen[0] = turn.phase
+                self.on_event("turn_update", turn)
+
         open_kinds = {channel.kind for channel in term.channels}
         while True:
             try:
@@ -423,6 +432,7 @@ class Runner:
                     break
                 continue
             ingest(kind, chunk)
+            sync_phase()
 
         # 收尾：把进程退出瞬间还压在队列里的尾巴读掉，避免丢 JSON 回执
         deadline = time.time() + 0.5
@@ -435,6 +445,7 @@ class Runner:
                 continue
             if chunk:
                 ingest(kind, chunk)
+                sync_phase()
 
         stop_flag.set()
         turn.exit_code = term.poll()
@@ -1148,8 +1159,18 @@ class Session:
             self.emit(self._status_event())
             self._maybe_auto_approve()
         elif kind == "turn_update":
-            self.phase = turn.phase
-            self.emit(self._status_event())
+            changed = False
+            # 0.1.20：审批已经处理掉（approval 为 None）却还标着 approval 时补一刀
+            if self.approval is None and self.status == "approval":
+                self.status = "running"
+                changed = True
+            if turn.phase != self.phase:
+                self.phase = turn.phase
+                changed = True
+            # 0.1.20：阶段没变就不广播。否则每推一次 turn_update 都会带一份
+            # 当前 approval，前端会看到同一条审批重复两次、索引错位。
+            if changed:
+                self.emit(self._status_event())
         elif kind == "turn_end":
             self._finish(turn)
 
@@ -1166,6 +1187,12 @@ class Session:
             return
         self.approval = None
         self.runner.approve(True)
+        # 0.1.20：自动批准之后状态必须退回 running。
+        # 之前只清了 approval，status/phase 还停在「待审批」，
+        # 于是整轮运行期间界面一直显示待审批、发送按钮也不解锁。
+        if self.status == "approval":
+            self.status = "running"
+            self.phase = "执行中"
         self._notice(f"自动批准 · {tool} · {head}")
         self.emit(self._status_event())
 

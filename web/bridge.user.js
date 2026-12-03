@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.19
+// @version      0.1.20
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -15,6 +15,7 @@
   'use strict';
 
   // 0.1.19：地址可覆盖（localStorage.dbg.bridge.base），默认仍是 8765
+  // 0.1.20：后端修了运行中状态卡「待审批」，脚本本身行为不变
   var DEFAULT_BASE = 'http://127.0.0.1:8765';
   var BASE = (function () {
     try { return localStorage.getItem('dbg.bridge.base') || DEFAULT_BASE; } catch (e) { return DEFAULT_BASE; }
