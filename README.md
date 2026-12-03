@@ -82,7 +82,23 @@ doubao-gui start   # 完整服务，默认 127.0.0.1:8765（含自建前端页�
 
 3) 油猴里安装 `doubao-bridge.user.js`（Kiwi / Edge / Firefox / Quetta 任选一个支持用户脚本的浏览器），然后打开 `https://www.doubao.com`。左下角出现状态条就说明接管成功。
 
-手机上不想装扩展也可以：把脚本内容做成书签小工具（bookmarklet）在页面里手动执行一次，效果一样，只是刷新页面要重跑。
+### 书签小工具（不装任何扩展）
+
+不想装油猴，就把注入做成书签。新建一个书签，名称随便写（比如「豆包桥」），URL 粘下面**这一整行**，不能换行：
+
+```js
+javascript:(function(){var K='dbg.bridge.token',B=['http://127.0.0.1:8989','http://127.0.0.1:8765'],i=0;function ask(){var t=localStorage.getItem(K)||prompt('粘贴 bridge token（Termux 里跑 doubao-gui bridge 会打印）');if(!t)return;localStorage.setItem(K,t.trim());load(t.trim())}function load(t){if(i>=B.length){localStorage.removeItem(K);alert('脚本没加载上：先确认 doubao-gui serve 在跑，token 对');return}var s=document.createElement('script');s.src=B[i]+'/api/web/bridge.js?t='+encodeURIComponent(t);s.onerror=function(){i++;load(t)};document.documentElement.appendChild(s)}ask()})()
+```
+
+然后在 `doubao.com` 页面点一下这个书签，左下角出现状态条就是接上了。
+
+第一次点会弹框要 token——`doubao-gui bridge` 会打印，或看 `~/.config/doubao-cli-gui/config.json` 里的 `bridge_token`。拿到后存进 `localStorage['dbg.bridge.token']`，之后不再问；token 不对会清掉重新问。脚本先试 8989（`doubao-gui serve`），不通再回落 8765（`doubao-gui start`）。
+
+三条限制，先看清楚再选它：
+
+- **Chrome for Android 不执行 `javascript:` 书签**。Chrome 自己移掉了这个能力，粘进去只会当普通网址打开。手机上要用 Kiwi、Firefox for Android 这类还支持书签小工具的浏览器；桌面 Chromium 系正常。
+- **每次刷新页面都要再点一次**。书签只对当前这次页面加载生效，不是装一次就长期在。要刷新还在，用上面的用户脚本。
+- 页面的 CSP 如果挡住指向 `127.0.0.1` 的外链脚本，书签会静默失败（连状态条都不出现），这时也还是走用户脚本。
 
 ### 只开桥接，不占 8765
 
