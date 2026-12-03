@@ -12,7 +12,7 @@
 
 | | 自建前端 | **网页注入（推荐）** |
 |---|---|---|
-| 入口 | `http://127.0.0.1:8765` | 官方 `doubao.com` 页面本身 |
+| 入口 | `http://127.0.0.1:8989` | 官方 `doubao.com` 页面本身 |
 | 视觉 | 自己写的 HTML/CSS | 官方原版，永远跟着官方更新 |
 | 谁在跑 | 本机 CLI | 本机 CLI |
 | 会话历史 | 本机落盘 | 官方云端（页面本来怎么显示就怎么显示） |
@@ -24,7 +24,7 @@
 └───────────────┬──────────────┘
                 │  HTTP（127.0.0.1，CORS 只开 /api/web/*）
                 ▼
-        server.py（本地，8765 或空闲即退）
+        server.py（本地，8989 或空闲即退）
                 │  fork + 伪终端
                 ▼
    doubao headless sessions send --wait …（Termux 里的 CLI）
@@ -65,14 +65,14 @@
 
 ```bash
 # 1) 起服务（Termux 里）——两种都行，注入端会自己挑活着的那个
-doubao-gui serve   # 只跑桥接，默认 127.0.0.1:8989，不起聊天界面
-doubao-gui start   # 完整服务，默认 127.0.0.1:8765（含自建前端页面）
+doubao-gui start   # 完整服务：自建前端页 + 桥接接口，都在 127.0.0.1:8989
+doubao-gui serve   # 只跑桥接接口（不开页面），同一个 8989
 ```
 
 ```bash
 # 2) 下载自带 token 的用户脚本
 # 浏览器打开：http://127.0.0.1:8989/api/web/userscript?t=<你的 token>
-# （用 doubao-gui start 起的话，把 8989 换成 8765）
+# 端口统一 8989，start 和 serve 都是它，不用换
 # 直接落盘成 doubao-bridge.user.js
 ```
 
@@ -82,19 +82,17 @@ doubao-gui start   # 完整服务，默认 127.0.0.1:8765（含自建前端页�
 
 3) 油猴里安装 `doubao-bridge.user.js`（Kiwi / Edge / Firefox / Quetta 任选一个支持用户脚本的浏览器），然后打开 `https://www.doubao.com`。左下角出现状态条就说明接管成功。
 
-装完就是**接管中**（0.1.23 起默认值改成了 `bridge`）：底部那排 chip 最后一个显示「接管中」，点一下才切到「探针」。探针只抓官方页面的请求格式、不改任何行为，是逆向时用的；**留在探针里发消息，走的是云端，本地 CLI 一份都不会跑**。
-
 ### 书签小工具（不装任何扩展）
 
 不想装油猴，就把注入做成书签。新建一个书签，名称随便写（比如「豆包桥」），URL 粘下面**这一整行**，不能换行：
 
 ```js
-javascript:(function(){var K='dbg.bridge.token',B=['http://127.0.0.1:8989','http://127.0.0.1:8765'],i=0;function ask(){var t=localStorage.getItem(K)||prompt('粘贴 bridge token（Termux 里跑 doubao-gui bridge 会打印）');if(!t)return;localStorage.setItem(K,t.trim());load(t.trim())}function load(t){if(i>=B.length){localStorage.removeItem(K);alert('脚本没加载上：先确认 doubao-gui serve 在跑，token 对');return}var s=document.createElement('script');s.src=B[i]+'/api/web/bridge.js?t='+encodeURIComponent(t);s.onerror=function(){i++;load(t)};document.documentElement.appendChild(s)}ask()})()
+javascript:(function(){var K='dbg.bridge.token';var t=localStorage.getItem(K)||prompt('粘贴 bridge token（Termux 里跑 doubao-gui bridge 会打印）');if(!t)return;localStorage.setItem(K,t.trim());var s=document.createElement('script');s.src='http://127.0.0.1:8989/api/web/bridge.js?t='+encodeURIComponent(t.trim());s.onerror=function(){localStorage.removeItem(K);alert('脚本没加载上：先确认 doubao-gui start/serve 在跑、token 对')};document.documentElement.appendChild(s)})()
 ```
 
 然后在 `doubao.com` 页面点一下这个书签，左下角出现状态条就是接上了。
 
-第一次点会弹框要 token——`doubao-gui bridge` 会打印，或看 `~/.config/doubao-cli-gui/config.json` 里的 `bridge_token`。拿到后存进 `localStorage['dbg.bridge.token']`，之后不再问；token 不对会清掉重新问。脚本先试 8989（`doubao-gui serve`），不通再回落 8765（`doubao-gui start`）。
+第一次点会弹框要 token——`doubao-gui bridge` 会打印，或看 `~/.config/doubao-cli-gui/config.json` 里的 `bridge_token`。拿到后存进 `localStorage['dbg.bridge.token']`，之后不再问；token 不对会清掉重新问。脚本只连 8989——GUI 和桥接共用一个端口，不再在两个端口之间猜。
 
 三条限制，先看清楚再选它：
 
@@ -102,16 +100,17 @@ javascript:(function(){var K='dbg.bridge.token',B=['http://127.0.0.1:8989','http
 - **每次刷新页面都要再点一次**。书签只对当前这次页面加载生效，不是装一次就长期在。要刷新还在，用上面的用户脚本。
 - 页面的 CSP 如果挡住指向 `127.0.0.1` 的外链脚本，书签会静默失败（连状态条都不出现），这时也还是走用户脚本。
 
-### 只开桥接，不占 8765
+### 端口：GUI 和桥接都在 8989
 
-`doubao-gui serve` 是 **bridge-only**：只提供 `/api/web/*`，不开页面、不开 SSE，默认跑在 **8989**，8765 留给 GUI 或别的进程。等价于：
+不再按模式分端口。`doubao-gui start` 是「页面 + 桥接接口」，`doubao-gui serve` 是「只有桥接接口」，两者都监听 **127.0.0.1:8989**，只是接口子集不同，想换端口就显式传：
 
 ```bash
-python3 server.py --bridge-only            # 默认 8989
-python3 server.py --bridge-only --port 9001
+doubao-gui start                          # 页面 + /api/web/*，8989
+doubao-gui serve                          # 只有 /api/web/*，还是 8989
+python3 server.py --port 9001             # 手动换端口
 ```
 
-注入端会先试 `8989`，连不上再回落 `8765`，两个端口的实例哪个活着用哪个；也可以在页面里写死：
+同一个端口意味着**同一时间只跑一个实例**：`start` 起着就别再 `serve`，否则第二个会报端口占用。注入端只连 `8989`，要改的话在页面里写死：
 
 ```js
 localStorage['dbg.bridge.base'] = 'http://127.0.0.1:8989'
@@ -137,7 +136,7 @@ CORS 只对 `/api/web/*` 回显 Origin，允许 `Content-Type` 与 `X-Doubao-Bri
 
 ## 自建前端（另一套入口，仍在维护）
 
-`http://127.0.0.1:8765` 打开的是项目自带的页面，能力等价：流式消息、逐条审批、中止、续等、切历史会话、改工作区与权限、扫码/粘贴 Cookie 登录、体检、检查 Release。
+`http://127.0.0.1:8989` 打开的是项目自带的页面，能力等价：流式消息、逐条审批、中止、续等、切历史会话、改工作区与权限、扫码/粘贴 Cookie 登录、体检、检查 Release。
 
 它和注入版的区别只有一个：**视觉是自己写的**。想完全不依赖官方页面、或者要在 WebView/APK 里跑，用这套。
 
@@ -219,18 +218,18 @@ python -m venv .venv
 
 两种工作模式的开关，文字就是当前状态：
 
-- **接管中**（默认）：页面的发送被拦下来，交给本地 CLI 前台跑（`--wait`），跑完再跳回会话页。
+- **接管中**（默认）：页面的发送被拦下来，交给本地 CLI 前台跑（`--wait`），跑完跳回会话页。
 - **探针**：只包一层 `fetch`/`XHR` 记录 URL、body、响应片段和 SSE 帧，攒够就 `POST /api/web/capture` 落到 `web-capture/*.json`，**不改变任何行为**。
 
-0.1.22 及以前默认是探针，所以装完不点一下其实是云端在回你。用 `localStorage['dbg.bridge.mode']` 可以确认当前值（`probe` / `bridge`）。这个按钮在 0.1.23 从右上角挪到了底部 chip 行，避免和旁边的「—」收起按钮挨着误触。
+0.1.24 起默认就是接管中。以前的默认值是探针，装完不点那一下，消息其实走的是云端，本地 CLI 一份没跑，看起来却「一切正常」——这是最容易误判的地方。确认当前值：`localStorage['dbg.bridge.mode']`（`probe` / `bridge`）。这个键原本在右上角，紧挨着「—」收起键，容易误触，现在挪到了底部 chip 行。
 
 **点了页面上的停止，本机还在跑？**
 
-以前会。官方那个停止按钮只把云端那一轮标记停掉，注入端没管它，本地 CLI 照旧跑完。0.1.23 起命中停止/取消类请求时会顺手调一次 `/api/web/stop`（1.5 秒内去抖），两边一起停。我们浮动条自己的停止按钮走的是同一条接口，行为一样：先 `sessions stop` 让服务端标记，再收掉本地进程。
+官方那个停止按钮只把云端那一轮标记停掉，注入端以前没管它，本地 CLI 会照旧跑完。0.1.24 起命中停止类请求（`stop`/`cancel`/`abort`/`interrupt`，且不是发往本机接口的）时会顺手调一次 `/api/web/stop`，2 秒内去抖，两边一起停。浮动条自己的停止按钮走的是同一条接口：先 `sessions stop --run` 让服务端标记，再收掉本地进程。
 
 **收起来了又自己弹回来**
 
-0.1.22 及以前的坑：`paint()` 每 1.2 秒跑一次，只看离线/token 状态就重设输入框显示，把「已收起」覆盖掉了。现在收起也算一种 shrink 态，并且记在 `localStorage['dbg.bridge.collapsed']` 里，刷新也还是收起的。
+`paint()` 每 1.2 秒跑一次，以前只看离线/token 状态就重设输入框显示，把「已收起」覆盖掉了。现在收起也算一种 shrink 态，收起后不会再被轮询弹回来。
 
 **出现 `terminated`**
 那是 Node undici 在 SSE 断连时抛的，**不等于服务端取消了任务**。点「续等」，不要重发同一条，否则会多跑一轮。
@@ -248,7 +247,7 @@ Termux 要 `termux-wake-lock`，并在系统设置里关掉 Termux 的电池优�
 
 ## Android APK
 
-`android/` 是独立 Gradle 工程（Java 17 + compileSdk 35 + WebView 壳 + Chaquopy 内嵌 Python 3.13 + Starlette）。定位是**原生外壳 + 网关**：App 内 Python 起 `127.0.0.1:8790`，把 `/api/*` 反代到 Termux 的 `8765`（SSE 一起转发），Termux 没起时不白屏，而给一个「启动服务」按钮走 `RUN_COMMAND`。
+`android/` 是独立 Gradle 工程（Java 17 + compileSdk 35 + WebView 壳 + Chaquopy 内嵌 Python 3.13 + Starlette）。定位是**原生外壳 + 网关**：App 内 Python 起 `127.0.0.1:8790`，把 `/api/*` 反代到 Termux 的 `8989`（SSE 一起转发），Termux 没起时不白屏，而给一个「启动服务」按钮走 `RUN_COMMAND`。
 
 不把 CLI 塞进 APK 的原因：它是 Node 程序，要 node 20+ 和已登录的 profile，登录态绑设备、协议是逆向的，硬塞等于重打包 node + 重做登录。
 
@@ -268,7 +267,7 @@ termux-reload-settings
 python3 tests/test_api.py        # 真起服务 + mock CLI，纯控制台验收
 python3 tests/test_v20.py        # 状态机：审批不能卡在「待审批」
 python3 tests/test_v22.py        # token：403 说明页 + 浮动条内联填 token
-python3 tests/test_v23.py        # 默认接管 / 模式按钮位置 / 收起不被弹开 / 停止同步
+python3 tests/test_v24.py        # 默认接管 / 单端口 8989 / 模式键离缩起键远 / 停止同步
 python3 tools/make_icons.py      # 重新生成 PWA 图标
 ```
 

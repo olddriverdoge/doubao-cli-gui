@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.23
+// @version      0.1.24
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -18,7 +18,8 @@
   // 0.1.20：后端修了运行中状态卡「待审批」，脚本本身行为不变
   // 0.1.21：优先连只跑桥接的 8989，不通再回落 8765（完整 GUI），哪边活着用哪边
   // 0.1.22：缺 token / token 不对时直接在浮动条里给输入框，不再让人去翻日志
-  var DEFAULT_BASES = ['http://127.0.0.1:8989', 'http://127.0.0.1:8765'];
+  // 0.1.24：GUI 和桥接共用一个端口，注入端不再在 8989/8765 之间猜
+  var DEFAULT_BASES = ['http://127.0.0.1:8989'];
   var BASES = (function () {
     try {
       var saved = localStorage.getItem('dbg.bridge.base');
@@ -38,8 +39,7 @@
     token: 'dbg.bridge.token',
     mode: 'dbg.bridge.mode',
     rule: 'dbg.bridge.rule',
-    fresh: 'dbg.bridge.fresh',
-    collapsed: 'dbg.bridge.collapsed'   // 0.1.23：收起状态要记住，否则每次 poll 又弹回来
+    fresh: 'dbg.bridge.fresh'
   };
   // 由 /api/web/bridge.js?t=<token> 注入，书签方式就不用再手填
   var FALLBACK_TOKEN = (typeof window !== 'undefined' && window.__DBG_BRIDGE_TOKEN__) || '';
@@ -50,8 +50,7 @@
   function set(key, value) {
     try { localStorage.setItem(key, String(value)); } catch (e) {}
   }
-  // 0.1.23：默认就是「接管中」。以前默认 probe（只抓包不改行为），用户装完以为在用 CLI，
-  // 其实消息走的还是云端；要逆向官方协议时再手动切回探针。
+  // 0.1.24：默认「接管中」。默认 probe 的话，装完不点那一下，消息其实还走云端
   function mode() { return get(K.mode, 'bridge'); }
   function token() { return get(K.token, '') || FALLBACK_TOKEN; }
 
@@ -75,14 +74,16 @@
     });
   }
 
-  // 官方页面的「停止/取消」只把云端那一轮标记停掉，本地 CLI 还在跑。
-  // 0.1.23 起命中这类请求时顺手也调一次 /api/web/stop，让两边一起停。
+  // 官方页面的「停止」只把云端那一轮标记停掉，本地 CLI 还在跑。
+  // 命中这类请求时顺手也停一下本地；排除本机接口，避免调 /api/web/stop 时自己触发自己。
   function isStop(url) {
-    return /(stop|cancel|abort|interrupt|terminate)/i.test(String(url || ''));
+    var u = String(url || '');
+    if (!u || u.indexOf('127.0.0.1') >= 0 || u.indexOf('/api/web/') >= 0) return false;
+    return /[\/_\-](stop|cancel|abort|interrupt)([\/_\-.?]|$)/i.test(u);
   }
   function localStop() {
     var at = Date.now();
-    if (localStop.at && at - localStop.at < 1500) return;   // 连点去抖
+    if (localStop.at && at - localStop.at < 2000) return;   // 连点去抖
     localStop.at = at;
     rpc('/api/web/stop', { method: 'POST', body: {} }).catch(function () {});
   }
@@ -244,9 +245,7 @@
       var hit = method !== 'GET' && matchSend(url);
       var watch = hit || /\/api\//.test(url);
 
-      if (method !== 'GET' && mode() === 'bridge' && isStop(url) && url.indexOf('127.0.0.1') < 0) {
-        localStop();
-      }
+      if (method !== 'GET' && mode() === 'bridge' && isStop(url)) localStop();
 
       if (hit && rawBody && mode() === 'bridge') {
         var taken = takeover(rawFetch, this, arguments, rawBody);
@@ -302,9 +301,7 @@
     var info = this.__dbg;
     if (info && /\/api\//.test(info.url)) {
       var hit = info.method !== 'GET' && matchSend(info.url);
-      if (info.method !== 'GET' && mode() === 'bridge' && isStop(info.url) && info.url.indexOf('127.0.0.1') < 0) {
-        localStop();
-      }
+      if (info.method !== 'GET' && mode() === 'bridge' && isStop(info.url)) localStop();
       capture('xhr', { url: info.url, method: info.method, send: hit, body: bodyText(body) });
       var self = this;
       this.addEventListener('load', function () {
@@ -343,7 +340,7 @@
     models: [],
     sessions: [],
     drawer: false,
-    collapsed: get(K.collapsed, '0') === '1',
+    collapsed: false,
     fresh: get(K.fresh, '0') === '1',
     busy: false,
     lastError: '',
@@ -478,18 +475,15 @@
       if (hiddenBox && hiddenBox !== box) hiddenBox.style.visibility = '';
       anchorBox = box;
     }
-    if (box && !S.offline && !S.needToken) {
+    if (box && !S.collapsed && !S.offline && !S.needToken) {
       var r = box.getBoundingClientRect();
       dock.style.left = Math.round(r.left) + 'px';
       dock.style.width = Math.round(r.width) + 'px';
       dock.style.bottom = Math.max(6, Math.round(window.innerHeight - r.bottom)) + 'px';
       // 官方输入框让位：我们的框完全盖住它，避免两个输入框叠着
-      if (!S.collapsed && box && box.style.visibility !== 'hidden') {
+      if (box && box.style.visibility !== 'hidden') {
         box.style.visibility = 'hidden';
         hiddenBox = box;
-      } else if (S.collapsed && hiddenBox) {
-        hiddenBox.style.visibility = '';
-        hiddenBox = null;
       }
     } else if (S.offline || S.needToken) {
       // 离线态缩到左下角，不挡住官方输入框
@@ -645,9 +639,12 @@
       }
       if (act === 'min') {
         S.collapsed = !S.collapsed;
-        set(K.collapsed, S.collapsed ? '1' : '0');
+        dock.classList.toggle('collapsed', S.collapsed);
+        dock.querySelector('.dbg-body').style.display = S.collapsed ? 'none' : 'flex';
+        dock.querySelector('.dbg-chips').style.display = S.collapsed ? 'none' : 'flex';
         dock.querySelector('.dbg-drawer').classList.toggle('open', !S.collapsed && S.drawer);
-        paint();
+        dock.querySelector('[data-act="min"]').textContent = S.collapsed ? '＋' : '—';
+        dockGeometry();
         return;
       }
       if (act === 'mode') {
@@ -801,9 +798,7 @@
     var bodyBox = dock.querySelector('.dbg-body');
     var chipsBox = dock.querySelector('.dbg-chips');
     var drawerBox = dock.querySelector('.dbg-drawer');
-    var shrink = S.offline || S.needToken || S.collapsed;   // 0.1.23：收起后别被 1.2 秒一次的 paint 弹回来
-    var minBtn = dock.querySelector('[data-act="min"]');
-    if (minBtn) minBtn.textContent = S.collapsed ? '＋' : '—';
+    var shrink = S.offline || S.needToken || S.collapsed;
     if (authBox) authBox.style.display = S.needToken ? 'block' : 'none';
     if (offBox) offBox.style.display = (S.offline && !S.needToken) ? 'block' : 'none';
     if (bodyBox) bodyBox.style.display = shrink ? 'none' : '';

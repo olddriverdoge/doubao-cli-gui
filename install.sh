@@ -21,7 +21,7 @@
 #   DOUBAO_GUI_BRANCH  分支，默认 main
 #   DOUBAO_GUI_REPO    owner/repo，默认 olddriverdoge/doubao-cli-gui
 #   DOUBAO_GUI_TOKEN   私有仓库才需要（公开仓库不用）
-#   DOUBAO_GUI_PORT    端口，默认 8765
+#   DOUBAO_GUI_PORT    端口，默认 8989
 
 # sh install.sh 时 BASH_SOURCE 会触发 Bad substitution，先切回 bash
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -38,7 +38,7 @@ DEST="${DOUBAO_GUI_HOME:-$HOME/doubao-cli-gui}"
 SHORTCUT_DIR="$HOME/.shortcuts"
 SHORTCUT="$SHORTCUT_DIR/豆包CLI.sh"
 CLI_VERSION="${DOUBAO_GUI_CLI_VERSION:-0.23.3}"
-PORT="${DOUBAO_GUI_PORT:-8765}"
+PORT="${DOUBAO_GUI_PORT:-8989}"
 
 FORCE=0
 CHECK_ONLY=0

@@ -7,8 +7,8 @@ APP_DIR="${DOUBAO_GUI_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/doubao-cli-gui"
 PID_FILE="$CONF_DIR/gui.pid"
 LOG_FILE="$CONF_DIR/server.log"
-PORT="${DOUBAO_GUI_PORT:-8765}"
-BRIDGE_PORT="${DOUBAO_GUI_BRIDGE_PORT:-8989}"
+PORT="${DOUBAO_GUI_PORT:-8989}"
+BRIDGE_PORT="${DOUBAO_GUI_BRIDGE_PORT:-$PORT}"
 URL="http://127.0.0.1:$PORT"
 BRIDGE_URL="http://127.0.0.1:$BRIDGE_PORT"
 
@@ -101,7 +101,7 @@ serve() {
   if command -v termux-wake-lock >/dev/null 2>&1; then
     termux-wake-lock 2>/dev/null || true
   fi
-  echo "仅桥接模式：$BRIDGE_URL（GUI 端口 $PORT 不动）"
+  echo "仅桥接模式：$BRIDGE_URL（与 GUI 同一个端口，不另开）"
   echo "注入脚本：$BRIDGE_URL/api/web/userscript?t=<token>"
   echo "Ctrl+C 退出"
   exec python3 server.py --bridge-only --port "$BRIDGE_PORT"

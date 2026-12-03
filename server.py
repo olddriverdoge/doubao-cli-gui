@@ -140,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- 网页桥接
 
     def _cors(self) -> None:
-        """只有 /api/web/* 开放跨域：网页脚本在 doubao.com 上直连本机 8765。"""
+        """只有 /api/web/* 开放跨域：网页脚本在 doubao.com 上直连本机 8989。"""
         if not urlparse(self.path).path.startswith("/api/web/"):
             return
         origin = self.headers.get("Origin") or "*"
@@ -162,7 +162,7 @@ class Handler(BaseHTTPRequestHandler):
         return str(self.session.config.get("bridge_token") or "")
 
     def _bridge_guard(self) -> bool:
-        """写操作必须带 token：8765 一旦开放跨域，任何网页都能打过来。"""
+        """写操作必须带 token：端口一旦开放跨域，任何网页都能打过来。"""
         token = self._bridge_token()
         if not token:
             self._json({"ok": False, "error": "服务端还没生成 bridge token，重启一次 doubao-gui"}, 503)
@@ -1424,7 +1424,7 @@ def main(argv: list) -> int:
     parser = argparse.ArgumentParser(description="doubao-cli-gui")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=None,
-                        help="默认 8765；--bridge-only 时默认 8989")
+                        help="默认 8989；GUI 与桥接共用同一个端口，想换就显式传")
     parser.add_argument("--bridge-only", action="store_true",
                         help="只提供 /api/web/*（注入端用），不服务页面与 SSE")
     parser.add_argument("--open", action="store_true", help="启动后用浏览器打开")
@@ -1433,7 +1433,7 @@ def main(argv: list) -> int:
     parser.add_argument("--bin", default="", help="CLI 可执行文件路径（默认读配置里的 bin）")
     parser.add_argument("--bin-arg", action="append", default=[], help="bin 前面的固定参数，可重复，例如入口脚本")
     args = parser.parse_args(argv)
-    port = args.port or (8989 if args.bridge_only else 8765)
+    port = args.port or 8989   # 0.1.24：不再按模式分端口，GUI 和桥接都走 8989
     return serve(args.host, port, args.open, args.bin, args.bin_arg, args.idle_exit,
                  args.bridge_only)
 
