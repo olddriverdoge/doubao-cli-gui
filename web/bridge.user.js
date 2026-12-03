@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.41
+// @version      0.1.42
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.41';
+  var SCRIPT_VERSION = '0.1.42';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -1234,7 +1234,16 @@
         : ('当前会话 ' + cur + '（来源：'
           + ({ url: '地址栏', learned: '页面请求学到', locked: '你手动锁定' }[src] || src) + '）');
       var chip = cidSel.closest ? cidSel.closest('.dbg-chip') : null;
-      if (chip) chip.classList.toggle('need', !cur);
+      if (chip) {
+        chip.classList.toggle('need', !cur);
+        // 0.1.42：会话来自页面本身（地址栏/页面请求），选择器平时就是多余的，
+        // 认出来了就整块藏起来；只有认不出会话 ID 时才露出来让人选一次。
+        chip.style.display = cur ? 'none' : '';
+      }
+      if (!cur && net.ok && !S.cidPrompted) {
+        S.cidPrompted = true;
+        setTimeout(function () { if (!currentCid()) openCidPicker(); }, 900);
+      }
     }
 
     // 模式/模型/推理/审批
@@ -1380,7 +1389,7 @@
         warn.style.color = '#ffb4b4';
         warn.textContent = '';
         var noCid = document.createElement('span');
-        noCid.textContent = '没认出当前页面会话（地址里没有 /chat/<id>）。点「会话」选一个，选中即锁定。';
+        noCid.textContent = '没认出当前会话 ID，选一个并锁定（只这次会弹出来）。';
         var locate = document.createElement('button');
         locate.setAttribute('data-act', 'rescan');
         locate.textContent = '定位';
