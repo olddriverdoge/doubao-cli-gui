@@ -60,6 +60,42 @@ def _web_seen_snapshot() -> dict:
     return data
 
 
+# 0.1.19：空闲自毁。GUI 只是「网页桥接的后端」，页面关掉后没必要一直占着 8765。
+LAST_HIT = {"at": time.time()}
+LAST_HIT_LOCK = threading.Lock()
+
+
+def _touch() -> None:
+    """每次请求盖一个时间戳，闲下来才好判断能不能退出。"""
+    with LAST_HIT_LOCK:
+        LAST_HIT["at"] = time.time()
+
+
+def _idle_seconds() -> float:
+    with LAST_HIT_LOCK:
+        return time.time() - float(LAST_HIT.get("at") or 0.0)
+
+
+def _idle_watchdog(session, seconds: int) -> None:
+    """没有请求、也没有在跑的 turn，就安静退出并把端口还回去。"""
+    while True:
+        time.sleep(5.0)
+        try:
+            status = str(session.snapshot().get("status") or "")
+        except Exception:
+            status = "unknown"
+        if status in ("running", "approval", "input", "stalled"):
+            continue
+        idle = _idle_seconds()
+        if idle >= seconds:
+            try:
+                sys.stderr.write("\n空闲 %d 秒，退出并释放端口\n" % int(idle))
+                sys.stderr.flush()
+            except Exception:
+                pass
+            os._exit(0)
+
+
 class Broker:
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -267,6 +303,45 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _web_userscript(self) -> None:
+        """下载一份自带 token 的用户脚本。
+
+        装进 Tampermonkey 之后，页面一开就注入；GUI 没起也不影响注入和渲染，
+        只是发送时会提示「本地桥接未启动」。这样 8765 就不用常驻。
+        """
+        token = self._bridge_token()
+        want = (parse_qs(urlparse(self.path).query).get("t") or [""])[0].strip()
+        if not (token and want == token):
+            body = b"forbidden: bad bridge token"
+            self.send_response(403)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        target = os.path.join(WEB_DIR, "bridge.user.js")
+        try:
+            with open(target, "r", encoding="utf-8") as handle:
+                script = handle.read()
+        except OSError as exc:
+            body = ("missing bridge.user.js: %s" % exc).encode("utf-8")
+            self.send_response(500)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        head = ('// 本地桥接 token 已内置；换 token 后重新下载一次。\n'
+                'window.__DBG_BRIDGE_TOKEN__ = "%s";\n' % token)
+        body = (head + script).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/javascript; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Disposition", 'attachment; filename="doubao-bridge.user.js"')
+        self.end_headers()
+        self.wfile.write(body)
+
     def _web_route(self, path: str, payload: dict) -> None:
         if path == "/api/web/capture":
             if not self._bridge_guard():
@@ -321,6 +396,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- GET
 
     def do_GET(self) -> None:
+        _touch()
         path = urlparse(self.path).path
         if path == "/api/web/ping":
             self._json({
@@ -333,6 +409,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/web/bridge.js":
             self._web_bridge_js()
+            return
+        if path == "/api/web/userscript":
+            self._web_userscript()
             return
         if path == "/api/web/state":
             _web_note_seen(self.headers)
@@ -470,6 +549,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- POST
 
     def do_POST(self) -> None:
+        _touch()
         path = urlparse(self.path).path
         payload = self._read_json()
         if path.startswith("/api/web/"):
@@ -1228,7 +1308,8 @@ def resolve_bin(config: dict) -> tuple:
     return path, bin_args, ""
 
 
-def serve(host: str, port: int, open_url: bool, bin_override: str = "", bin_args_override=None) -> int:
+def serve(host: str, port: int, open_url: bool, bin_override: str = "", bin_args_override=None,
+          idle_exit: int = 0) -> int:
     config = core.load_config()
     if bin_override:
         config["bin"] = bin_override
@@ -1270,6 +1351,8 @@ def serve(host: str, port: int, open_url: bool, bin_override: str = "", bin_args
     print(f"  工作区  {config.get('workspace')}")
     print(f"  profile {config.get('profile') or 'default'} · 权限 {config.get('permission')}")
     print(f"  桥接    {config.get('bridge_token')}（网页脚本里填这个）")
+    if idle_exit:
+        print("  空闲退出  无请求 %ds 后自动退出并释放端口" % idle_exit)
     print("  Ctrl+C 停止")
 
     if open_url:
@@ -1296,10 +1379,12 @@ def main(argv: list) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--open", action="store_true", help="启动后用浏览器打开")
+    parser.add_argument("--idle-exit", type=int, default=0,
+                        help="无请求 N 秒后自动退出并释放端口（0=不退出）")
     parser.add_argument("--bin", default="", help="CLI 可执行文件路径（默认读配置里的 bin）")
     parser.add_argument("--bin-arg", action="append", default=[], help="bin 前面的固定参数，可重复，例如入口脚本")
     args = parser.parse_args(argv)
-    return serve(args.host, args.port, args.open, args.bin, args.bin_arg)
+    return serve(args.host, args.port, args.open, args.bin, args.bin_arg, args.idle_exit)
 
 
 if __name__ == "__main__":

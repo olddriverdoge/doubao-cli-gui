@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.18
+// @version      0.1.19
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -14,7 +14,11 @@
 (function () {
   'use strict';
 
-  var BASE = 'http://127.0.0.1:8765';
+  // 0.1.19：地址可覆盖（localStorage.dbg.bridge.base），默认仍是 8765
+  var DEFAULT_BASE = 'http://127.0.0.1:8765';
+  var BASE = (function () {
+    try { return localStorage.getItem('dbg.bridge.base') || DEFAULT_BASE; } catch (e) { return DEFAULT_BASE; }
+  })();
   var K = {
     token: 'dbg.bridge.token',
     mode: 'dbg.bridge.mode',
@@ -303,7 +307,9 @@
     collapsed: false,
     fresh: get(K.fresh, '0') === '1',
     busy: false,
-    lastError: ''
+    lastError: '',
+    offline: true,       // 0.1.19：先按离线渲染，首次 ping 成功才接管官方输入框
+    offlineSince: 0
   };
 
   var DOCK_ID = 'dbg-dock';
@@ -431,7 +437,7 @@
       if (hiddenBox && hiddenBox !== box) hiddenBox.style.visibility = '';
       anchorBox = box;
     }
-    if (box && !S.collapsed) {
+    if (box && !S.collapsed && !S.offline) {
       var r = box.getBoundingClientRect();
       dock.style.left = Math.round(r.left) + 'px';
       dock.style.width = Math.round(r.width) + 'px';
@@ -441,6 +447,12 @@
         box.style.visibility = 'hidden';
         hiddenBox = box;
       }
+    } else if (S.offline) {
+      // 离线态缩到左下角，不挡住官方输入框
+      if (hiddenBox) { hiddenBox.style.visibility = ''; hiddenBox = null; }
+      dock.style.left = '12px';
+      dock.style.width = 'auto';
+      dock.style.bottom = '12px';
     } else {
       if (hiddenBox) { hiddenBox.style.visibility = ''; hiddenBox = null; }
       var w = Math.min(760, window.innerWidth - 24);
@@ -493,6 +505,14 @@
         '<span class="dbg-chip"><button data-act="fresh">新会话</button></span>',
         '<span class="dbg-chip"><button data-act="drawer">更多</button></span>',
       '</div>',
+      '<div class="dbg-offline" style="display:none;padding:8px 10px 10px">',
+        '<div class="dbg-off-text" style="font-size:12px;line-height:1.5;margin-bottom:8px">本地桥接未启动</div>',
+        '<div style="display:flex;gap:6px;flex-wrap:wrap">',
+          '<button data-act="copy-start" style="border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit;border-radius:8px;padding:4px 10px;font-size:12px;cursor:pointer">复制启动命令</button>',
+          '<button data-act="fill-token" style="border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit;border-radius:8px;padding:4px 10px;font-size:12px;cursor:pointer">填 token</button>',
+          '<button data-act="retry" style="border:0;background:#1f6feb;color:#fff;border-radius:8px;padding:4px 10px;font-size:12px;cursor:pointer">重试</button>',
+        '</div>',
+      '</div>',
       '<div class="dbg-drawer">',
         '<div class="dbg-row"><span>工作区</span><input type="text" data-k="workspace" placeholder="留空 = 启动目录"></div>',
         '<div class="dbg-row"><span>超时(秒)</span><input type="number" data-k="timeout" min="30" max="3600" step="30"></div>',
@@ -537,6 +557,24 @@
       if (act === 'send') {
         if (dock.querySelector('.dbg-send').classList.contains('stop')) doStop();
         else sendText();
+        return;
+      }
+      if (act === 'copy-start') {
+        var win = /Windows/i.test(navigator.userAgent || '');
+        var cmd = win ? 'python D:\\PYPJ\\doubao-cli-gui\\server.py --idle-exit 300'
+                      : 'doubao-gui --idle-exit 300';
+        try {
+          navigator.clipboard.writeText(cmd);
+          toast('已复制：' + cmd);
+        } catch (e) {
+          window.prompt('复制这条命令到本机终端', cmd);
+        }
+        return;
+      }
+      if (act === 'retry') { poll(); return; }
+      if (act === 'fill-token') {
+        var tk = window.prompt('填 bridge token（GUI 启动时会打印）', token() || '');
+        if (tk != null) { set(K.token, tk.trim()); poll(); }
         return;
       }
       if (act === 'min') {
@@ -692,7 +730,25 @@
 
   function paint() {
     if (!dock) return;
-    dock.className = (isDark() ? 'dark' : 'light') + (S.collapsed ? ' collapsed' : '');
+    dock.className = (isDark() ? 'dark' : 'light') + (S.collapsed ? ' collapsed' : '') + (S.offline ? ' offline' : '');
+
+    // 离线态：只留一条小提示，别抢官方输入框
+    var offBox = dock.querySelector('.dbg-offline');
+    var bodyBox = dock.querySelector('.dbg-body');
+    var chipsBox = dock.querySelector('.dbg-chips');
+    var drawerBox = dock.querySelector('.dbg-drawer');
+    if (offBox) offBox.style.display = S.offline ? 'block' : 'none';
+    if (bodyBox) bodyBox.style.display = S.offline ? 'none' : '';
+    if (chipsBox) chipsBox.style.display = S.offline ? 'none' : '';
+    if (drawerBox && S.offline) drawerBox.style.display = 'none';
+    if (offBox && S.offline) {
+      var offText = offBox.querySelector('.dbg-off-text');
+      if (offText) {
+        offText.textContent = net.error
+          ? ('本地桥接没连上：' + net.error + '（官方输入框已放回，可直接用）')
+          : '本地桥接未启动（官方输入框已放回）；起服务后这里自动接管';
+      }
+    }
 
     var d = S.data;
     var dot = dock.querySelector('.dbg-dot');
@@ -856,8 +912,18 @@
       S.data = (res && res.data) || null;
       if (S.data) { S.config = S.data; }
       if (!S.sessions.length) loadSessions();
+      if (S.offline) {
+        S.offline = false;
+        S.offlineSince = 0;
+        toast('本地桥接已连上，接管输入框');
+        dockGeometry();
+      }
     }).catch(function () {
       S.data = null;
+      if (!S.offline) {
+        S.offline = true;
+        S.offlineSince = Date.now();
+      }
     }).finally(function () {
       paint();
       slowTick += 1;
