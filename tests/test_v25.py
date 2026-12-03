@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.27：会话认错（消息落到别的会话）+ 僵死的「上一轮」把会话锁死。"""
+"""0.1.28：会话认错（消息落到别的会话）+ 僵死的「上一轮」把会话锁死。"""
 import os
 import sys
 import tempfile
@@ -79,14 +79,14 @@ class ScriptCase(unittest.TestCase):
             self.text = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.27")
-        self.assertIn("// @version      0.1.27", self.text)
+        self.assertEqual(core.VERSION, "0.1.28")
+        self.assertIn("// @version      0.1.28", self.text)
 
     def test_cid_falls_back_to_url(self) -> None:
         """页面地址里有 /chat/<id> 就必须用它，不能当成新会话。"""
         self.assertIn("function cidFromUrl()", self.text)
-        self.assertIn("var cid = urlCid || p.cid;", self.text)
-        self.assertIn("else payload.fresh = true;", self.text)
+        self.assertIn("var cid = urlCid || p.cid || lockedCid();", self.text)
+        self.assertIn("else if (S.fresh) payload.fresh = true;", self.text)
         self.assertNotIn("if (p.needCreate || !p.cid) payload.fresh = true;", self.text)
 
     def test_body_fields_widened(self) -> None:

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.27
+// @version      0.1.28
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -39,7 +39,8 @@
     token: 'dbg.bridge.token',
     mode: 'dbg.bridge.mode',
     rule: 'dbg.bridge.rule',
-    fresh: 'dbg.bridge.fresh'
+    fresh: 'dbg.bridge.fresh',
+    cid: 'dbg.bridge.cid'   // 0.1.28：手动选过的会话，在地址栏没有 id 时锁住它
   };
   // 由 /api/web/bridge.js?t=<token> 注入，书签方式就不用再手填
   var FALLBACK_TOKEN = (typeof window !== 'undefined' && window.__DBG_BRIDGE_TOKEN__) || '';
@@ -204,6 +205,22 @@
     return m ? m[1] : '';
   }
 
+  // 0.1.28：地址栏认得出就用地址栏；认不出才用「手动选过的那个」，绝不默认新会话
+  function lockedCid() {
+    return String(get(K.cid, '') || '');
+  }
+  function currentCid() {
+    return cidFromUrl() || lockedCid();
+  }
+  function lockCid(cid) {
+    set(K.cid, cid || '');
+  }
+  function cidTitle(cid) {
+    if (!cid) return '';
+    var hit = (S.sessions || []).filter(function (s) { return String(s.id) === String(cid); })[0];
+    return hit ? String(hit.title || hit.id) : '';
+  }
+
   function emptyStream() {
     var stream = null;
     try {
@@ -238,13 +255,19 @@
     // 0.1.27：地址栏优先。页面地址是唯一不可能骗人的会话来源，
     // 请求体里的 client_meta 可能缺字段、也可能是上一页的残留。
     var urlCid = cidFromUrl();
-    var cid = urlCid || p.cid;
+    var cid = urlCid || p.cid || lockedCid();
     if (urlCid && p.cid && String(p.cid) !== String(urlCid)) {
       toast('页面在 ' + urlCid.slice(-6) + '、请求体写的是 ' + String(p.cid).slice(-6) + '，按地址走', 'warn');
     }
     var payload = { text: p.text, mode: p.agentMode === 2 ? 'chat' : 'work', supersede: true };
     if (cid) { payload.conversationId = cid; payload.expectCid = cid; }
-    else payload.fresh = true;   // 地址里也没有 id，才是真的新会话
+    else if (S.fresh) payload.fresh = true;      // 只有明确点了「新会话」才新建
+    else {
+      // 0.1.28：认不出会话就别猜，交给官方，同时提示去浮动条选一个
+      toast('没认出当前会话，这条回退官方；先在浮动条「会话」里选一个并锁定', 'warn');
+      S.lastFallback = Date.now();
+      return rawFetch.apply(ctx, args);
+    }
     if (p.modelKey && !/^\d+$/.test(p.modelKey)) payload.model = p.modelKey;
 
     takeoverPending = true;
@@ -454,6 +477,7 @@
     '#dbg-dock .dbg-chip{display:inline-flex;align-items:center;gap:4px;max-width:46%;padding:3px 8px;border-radius:10px;',
     'background:rgba(128,128,128,.14);font-size:11.5px;white-space:nowrap;overflow:hidden}',
     '#dbg-dock .dbg-chip.fresh{background:rgba(31,111,235,.22);color:#79b8ff}',
+    '#dbg-dock .dbg-chip.need{background:rgba(209,36,47,.24);color:#ffb4b4;box-shadow:0 0 0 1px rgba(209,36,47,.5)}',
     '#dbg-dock .dbg-chip button{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:0;opacity:.9}',
     '#dbg-dock .dbg-chip select{border:0;background:transparent;color:inherit;font:inherit;max-width:110px;outline:0;cursor:pointer}',
     '#dbg-dock .dbg-chip .lab{opacity:.55}',
@@ -719,9 +743,26 @@
       var key = ev.target.getAttribute && ev.target.getAttribute('data-k');
       if (!key) return;
       if (key === 'cid') {
-        var cid = ev.target.value;
-        if (cid === '__new__') { S.fresh = true; set(K.fresh, '1'); paint(); return; }
-        switchSession(cid);
+        var picked = ev.target.value;
+        if (picked === '__new__') {
+          S.fresh = true;
+          set(K.fresh, '1');
+          lockCid('');
+          paint();
+          return;
+        }
+        if (picked === '__pick__') return;
+        // 0.1.28：选完就锁定，地址栏没有 id 的页面也一直用这个会话
+        S.fresh = false;
+        set(K.fresh, '0');
+        lockCid(picked);
+        switchSession(picked);
+        toast('已锁定会话：' + (cidTitle(picked) || picked));
+        paint();
+        // 页面停在另一个会话时跟着跳过去，别让地址栏和锁定值互相打架
+        if (cidFromUrl() && cidFromUrl() !== String(picked)) {
+          setTimeout(function () { jump(picked); }, 600);
+        }
         return;
       }
       var value = ev.target.value;
@@ -760,10 +801,15 @@
     var text = (ta.value || '').trim();
     if (!text) return;
     var body = { text: text, supersede: true };
-    // 0.1.27：浮动条发消息也认地址栏，别用本地缓存的会话覆盖页面当前会话
-    var cid = cidFromUrl() || (S.data && S.data.conversationId) || '';
+    // 0.1.28：地址栏 > 手动锁定 > 本地当前。三样都没有就不发，先让用户选
+    var cid = currentCid() || (S.data && S.data.conversationId) || '';
+    if (!cid && !S.fresh) {
+      toast('没认出当前会话，先在「会话」里选一个（选完会锁定）', 'warn');
+      openCidPicker();
+      return;
+    }
     if (cid && !S.fresh) { body.conversationId = cid; body.expectCid = cid; }
-    if (S.fresh || !cid) body.fresh = true;
+    if (S.fresh) body.fresh = true;
     if (S.config) {
       if (S.config.mode) body.mode = S.config.mode;
       if (S.config.workspace) body.workspace = S.config.workspace;
@@ -797,6 +843,33 @@
 
   function doStop() {
     act2('/api/web/stop', {});
+  }
+
+  // 0.1.28：认不出会话时把浮条展开，把「会话」芯片点亮并聚焦，逼一次明确选择
+  function openCidPicker() {
+    if (!dock) return;
+    S.drawer = false;
+    if (S.collapsed) {
+      S.collapsed = false;
+      dock.classList.remove('collapsed');
+      var b = dock.querySelector('.dbg-body');
+      var c = dock.querySelector('.dbg-chips');
+      if (b) b.style.display = 'flex';
+      if (c) c.style.display = 'flex';
+      var mini = dock.querySelector('[data-act="min"]');
+      if (mini) mini.textContent = '—';
+    }
+    loadSessions();
+    var sel = dock.querySelector('select[data-k="cid"]');
+    if (sel) {
+      try { sel.focus(); sel.click(); } catch (e) {}
+      var chip = sel.closest ? sel.closest('.dbg-chip') : null;
+      if (chip) {
+        chip.classList.add('need');
+        setTimeout(function () { chip.classList.remove('need'); }, 4000);
+      }
+    }
+    dockGeometry();
   }
 
   function switchSession(cid) {
@@ -887,7 +960,13 @@
           } else {
             parts.push('空闲');
           }
-          if (d.conversationId) parts.push('会话 ' + String(d.conversationId).slice(-6));
+          var showCid = currentCid() || (d && d.conversationId) || '';
+          if (showCid) {
+            var title = cidTitle(showCid);
+            parts.push('会话 ' + (title ? title.slice(0, 10) : String(showCid).slice(-6)));
+          } else {
+            parts.push('会话 未识别');
+          }
           if (d.runId) parts.push('run ' + String(d.runId).slice(-6));
         }
         meta.textContent = parts.join(' · ');
@@ -910,18 +989,21 @@
     // 会话
     var cidSel = dock.querySelector('select[data-k="cid"]');
     if (cidSel) {
-      var cur = (d && d.conversationId) || '';
-      var want = cur || '__new__';
+      var cur = currentCid() || (d && d.conversationId) || '';
+      var want = cur || '__pick__';
       var sig = S.sessions.map(function (s) { return s.id; }).join(',') + '|' + want;
       if (cidSel.__sig !== sig) {
         cidSel.__sig = sig;
         cidSel.innerHTML = '';
-        if (!cur) cidSel.appendChild(opt('__new__', '新会话', '__new__'));
+        if (!cur) cidSel.appendChild(opt('__pick__', '未识别 · 请选择', '__pick__'));
         S.sessions.forEach(function (s) {
           cidSel.appendChild(opt(s.id, (s.title || s.id).slice(0, 14), want));
         });
         if (cur && !S.sessions.some(function (s) { return s.id === cur; })) {
           cidSel.appendChild(opt(cur, '当前 ' + cur.slice(-6), cur));
+        }
+        if (cur && String(cur) === String(lockedCid()) && !cidFromUrl()) {
+          cidSel.appendChild(opt(cur, '🔒 ' + (cidTitle(cur) || cur.slice(-6)), cur));
         }
         cidSel.appendChild(opt('__new__', '＋ 新会话', '__new__'));
       }
