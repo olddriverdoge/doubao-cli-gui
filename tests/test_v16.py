@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.16：登录界面补全——粘贴 Cookie、MFA 提示、二维码存图。"""
+"""0.1.18：登录界面补全——粘贴 Cookie、MFA 提示、二维码存图。"""
 import json
 import os
 import sys
@@ -44,7 +44,7 @@ def _config(workspace: str) -> dict:
 
 class CookiePayloadCase(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.16")
+        self.assertEqual(core.VERSION, "0.1.18")
 
     def test_raw_header(self) -> None:
         self.assertEqual(server._cookie_payload("a=1; b=2"), "a=1; b=2")

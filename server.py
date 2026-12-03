@@ -30,6 +30,35 @@ import login_qr
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
+# 0.1.18：注入端心跳。网页脚本每次轮询 /api/web/state 都盖一个时间戳，
+# GUI 侧据此显示「官方页面：已连接 · N 秒前」，不用再去页面按 F12。
+WEB_SEEN = {"at": 0.0, "hits": 0, "url": "", "ua": ""}
+WEB_SEEN_LOCK = threading.Lock()
+
+
+def _web_note_seen(headers) -> None:
+    try:
+        url = str(headers.get("Referer") or "")[:300]
+        ua = str(headers.get("User-Agent") or "")[:160]
+    except Exception:
+        url, ua = "", ""
+    with WEB_SEEN_LOCK:
+        WEB_SEEN["at"] = time.time()
+        WEB_SEEN["hits"] = int(WEB_SEEN.get("hits") or 0) + 1
+        if url:
+            WEB_SEEN["url"] = url
+        if ua:
+            WEB_SEEN["ua"] = ua
+
+
+def _web_seen_snapshot() -> dict:
+    with WEB_SEEN_LOCK:
+        data = dict(WEB_SEEN)
+    age = int(time.time() - data["at"]) if data.get("at") else None
+    data["ageSeconds"] = age
+    data["alive"] = bool(age is not None and age <= 15)
+    return data
+
 
 class Broker:
     def __init__(self) -> None:
@@ -172,6 +201,72 @@ class Handler(BaseHTTPRequestHandler):
             "pendingCid": not bool(snap["conversationId"]),
         }
 
+    def _web_config(self, payload: dict) -> dict:
+        """网页侧改配置：校验走 GUI 同一套 _update_config，回执压薄一点。"""
+        result = self._update_config(payload)
+        if not result.get("ok"):
+            return result
+        return {"ok": True, "data": self.session.bridge_state()}
+
+    def _web_sessions(self) -> dict:
+        data = self._list_sessions(20, False)
+        if not data.get("ok"):
+            return data
+        rows = []
+        for row in data.get("sessions") or []:
+            rows.append({"id": str(row.get("id") or ""), "title": str(row.get("title") or row.get("id") or "")[:40]})
+        return {"ok": True, "sessions": rows, "current": self.session.conversation_id}
+
+    def _web_models(self) -> dict:
+        data = self._list_models()
+        if not data.get("ok"):
+            return data
+        rows = [{"id": str(item.get("id") or ""), "name": str(item.get("name") or "")} for item in data.get("models") or []]
+        return {"ok": True, "models": rows}
+
+    def _web_switch(self, payload: dict) -> dict:
+        cid = str(payload.get("conversationId") or "").strip()
+        if not cid:
+            return {"ok": False, "error": "缺少会话 ID"}
+        return self.session.switch(cid)
+
+    def _web_bridge_js(self) -> None:
+        """带 token 的桥脚本：书签地址里一次写死，之后不用再手填。
+
+        只认 ?t=<bridge_token>：别的页面即使能连上 127.0.0.1 也拿不到脚本，
+        否则开放 CORS 之后等于把 token 公开。
+        """
+        token = self._bridge_token()
+        want = (parse_qs(urlparse(self.path).query).get("t") or [""])[0].strip()
+        if not (token and want == token):
+            body = b"forbidden: bad bridge token"
+            self.send_response(403)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        target = os.path.join(WEB_DIR, "bridge.user.js")
+        try:
+            with open(target, "r", encoding="utf-8") as handle:
+                script = handle.read()
+        except OSError as exc:
+            body = ("missing bridge.user.js: %s" % exc).encode("utf-8")
+            self.send_response(500)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        script = 'window.__DBG_BRIDGE_TOKEN__ = "%s";\n' % token + script
+        body = script.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/javascript; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
     def _web_route(self, path: str, payload: dict) -> None:
         if path == "/api/web/capture":
             if not self._bridge_guard():
@@ -193,6 +288,14 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif path == "/api/web/resume":
             self._json(self.session.resume())
+        elif path == "/api/web/config":
+            self._json(self._web_config(payload))
+        elif path == "/api/web/switch":
+            self._json(self._web_switch(payload))
+        elif path == "/api/web/sessions":
+            self._json(self._web_sessions())
+        elif path == "/api/web/models":
+            self._json(self._web_models())
         else:
             self._json({"ok": False, "error": "未知的桥接接口"}, 404)
 
@@ -228,16 +331,32 @@ class Handler(BaseHTTPRequestHandler):
                 "capture": True,
             })
             return
+        if path == "/api/web/bridge.js":
+            self._web_bridge_js()
+            return
         if path == "/api/web/state":
+            _web_note_seen(self.headers)
             if not self._bridge_guard():
                 return
-            self._json({"ok": True, "data": self.session.bridge_state()})
+            data = self.session.bridge_state()
+            data["seen"] = _web_seen_snapshot()
+            self._json({"ok": True, "data": data})
+            return
+        if path in ("/api/web/sessions", "/api/web/models"):
+            if not self._bridge_guard():
+                return
+            if path.endswith("sessions"):
+                self._json(self._web_sessions())
+            else:
+                self._json(self._web_models())
             return
         if path == "/api/events":
             self._sse()
             return
         if path == "/api/state":
-            self._json({"ok": True, "data": self.session.snapshot()})
+            data = self.session.snapshot()
+            data["bridgeSeen"] = _web_seen_snapshot()
+            self._json({"ok": True, "data": data})
             return
         if path == "/api/sessions":
             query = parse_qs(urlparse(self.path).query)

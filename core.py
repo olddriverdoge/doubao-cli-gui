@@ -29,7 +29,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.16"
+VERSION = "0.1.18"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -948,6 +948,18 @@ class Session:
             "version": VERSION,
             "messageCount": len(self.messages),
             "logs": self.logs[-40:],
+            # 0.1.18：官方页面里的输入框要把 CLI 全量选项铺出来，所以这里补齐运行时字段
+            "reasoning": self.config.get("reasoning") or "",
+            "permissionLabel": PERM_LABELS.get(self.config.get("permission"), ""),
+            "project": self.config.get("project") or "",
+            "mcp": list(self.config.get("mcp") or []),
+            "skills": self.config.get("skills", True),
+            "enterprise": bool(self.config.get("enterprise")),
+            "expectJson": bool(self.config.get("expect_json")),
+            "replySchema": self.config.get("reply_schema") or "",
+            "attach": list(self.config.get("attach") or []),
+            "startedAt": self.started_at,
+            "elapsed": int(time.time() - self.started_at) if self.started_at else 0,
         }
 
     def _status_event(self) -> dict:

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.16
-// @description  把网页上的发送/停止/授权转到本机 doubao-cli；视觉仍用官方页面。默认只观察（探针），采样齐了再开接管。
+// @version      0.1.18
+// @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
 // @match        https://doubao.com/*
@@ -15,7 +15,14 @@
   'use strict';
 
   var BASE = 'http://127.0.0.1:8765';
-  var K = { token: 'dbg.bridge.token', mode: 'dbg.bridge.mode', rule: 'dbg.bridge.rule' };
+  var K = {
+    token: 'dbg.bridge.token',
+    mode: 'dbg.bridge.mode',
+    rule: 'dbg.bridge.rule',
+    fresh: 'dbg.bridge.fresh'
+  };
+  // 由 /api/web/bridge.js?t=<token> 注入，书签方式就不用再手填
+  var FALLBACK_TOKEN = (typeof window !== 'undefined' && window.__DBG_BRIDGE_TOKEN__) || '';
 
   function get(key, dflt) {
     try { var v = localStorage.getItem(key); return v === null ? dflt : v; } catch (e) { return dflt; }
@@ -24,9 +31,10 @@
     try { localStorage.setItem(key, String(value)); } catch (e) {}
   }
   function mode() { return get(K.mode, 'probe'); }
-  function token() { return get(K.token, ''); }
+  function token() { return get(K.token, '') || FALLBACK_TOKEN; }
 
-  // 发送类请求的猜测规则；采样到真实端点后可在设置里改写
+  // ---------- 发送端点识别 ----------
+
   var DEFAULT_RULES = [
     '/chat/completion',
     '/api/.*(chat|message|conversation).*(send|create|submit|completion)',
@@ -47,10 +55,17 @@
 
   // ---------- 和本机 GUI 通信 ----------
 
+  var net = { ok: false, latency: 0, error: '', at: 0 };
+
+  function nowMs() {
+    try { return (window.performance && performance.now) ? performance.now() : Date.now(); } catch (e) { return Date.now(); }
+  }
+
   function rpc(path, opts) {
     opts = opts || {};
     var headers = { 'Content-Type': 'application/json' };
     if (token()) headers['X-Doubao-Bridge'] = token();
+    var t0 = nowMs();
     return fetch(BASE + path, {
       method: opts.method || 'GET',
       headers: headers,
@@ -59,8 +74,22 @@
       cache: 'no-store',
       credentials: 'omit'
     }).then(function (res) {
-      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (!res.ok) {
+        net.ok = false;
+        net.error = 'HTTP ' + res.status + (res.status === 401 ? '（token 不对）' : '');
+        var err = new Error(net.error);
+        err.status = res.status;
+        throw err;
+      }
+      net.ok = true;
+      net.error = '';
+      net.latency = Math.round(nowMs() - t0);
+      net.at = Date.now();
       return res.json();
+    }, function (e) {
+      net.ok = false;
+      net.error = '连不上 127.0.0.1:8765';
+      throw e;
     });
   }
 
@@ -88,7 +117,7 @@
 
   function bodyText(body) {
     if (typeof body === 'string') return body.slice(0, 3000);
-    if (body instanceof FormData) {
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
       var pairs = [];
       try {
         body.forEach(function (v, k) { pairs.push(k + '=' + (typeof v === 'string' ? v : '[file]')); });
@@ -98,28 +127,10 @@
     return null;
   }
 
-  // ---------- 接管：拦截官方发送，改由本地 CLI 发 ----------
+  // ---------- 接管官方发送 ----------
 
   var takeoverPending = false;
-  var takeoverLast = null;
 
-  function flash(msg) {
-    try {
-      var el = document.getElementById('dbg-bridge-bar');
-      if (!el) return;
-      var f = el.querySelector('.dbg-flash');
-      if (!f) {
-        f = document.createElement('div');
-        f.className = 'dbg-flash';
-        css(f, { fontSize: '11px', lineHeight: '1.35', color: '#bf8700', marginTop: '3px', wordBreak: 'break-all' });
-        el.appendChild(f);
-      }
-      f.textContent = msg;
-      setTimeout(function () { if (f.textContent === msg) f.textContent = ''; }, 8000);
-    } catch (e) {}
-  }
-
-  // 从官方 /chat/completion 的请求体里抽出「用户说了什么」和上下文
   function parseSendBody(body) {
     var out = { text: '', cid: '', needCreate: false, agentMode: 2, modelKey: '', effort: '' };
     try {
@@ -156,42 +167,37 @@
     } catch (e) {}
   }
 
-  // 返回 Promise<Response>：交给本地 CLI；本地不受理就原样放行官方请求
   function takeover(rawFetch, ctx, args, body) {
     var p = parseSendBody(body);
     if (!p.text) return null;
     var payload = { text: p.text, mode: p.agentMode === 2 ? 'chat' : 'work' };
     if (p.cid) payload.conversationId = p.cid;
     if (p.needCreate || !p.cid) payload.fresh = true;
-    // 页面的 model_item_key 多为纯数字序号（0 = 自动/默认），CLI 只认模型名，
-    // 直接把 "0" 传过去会报 unknown model，所以只在像名字时才带。
     if (p.modelKey && !/^\d+$/.test(p.modelKey)) payload.model = p.modelKey;
 
     takeoverPending = true;
-    flash('接管中：' + p.text.slice(0, 40));
-    render();
+    toast('接管中：' + p.text.slice(0, 30));
+    paint();
 
     return rpc('/api/web/send', { method: 'POST', body: payload }).then(function (r) {
       takeoverPending = false;
-      takeoverLast = r;
       if (!r || !r.ok) {
-        flash('本地未接管（' + ((r && r.error) || '无响应') + '），已回退官方');
-        render();
+        toast('本地未接管（' + ((r && r.error) || '无响应') + '），已回退官方', 'warn');
+        paint();
         return rawFetch.apply(ctx, args);
       }
-      flash('已交给本地 CLI：run ' + (r.runId || '-'));
-      render();
+      toast('已交给本地 CLI：run ' + (r.runId || '-'));
+      paint();
       setTimeout(function () { jump(r.conversationId || p.cid); }, 2200);
       return emptyStream();
     }).catch(function (e) {
       takeoverPending = false;
-      flash('桥接异常（' + String(e).slice(0, 60) + '），已回退官方');
-      render();
+      toast('桥接异常（' + String(e).slice(0, 50) + '），已回退官方', 'warn');
+      paint();
       return rawFetch.apply(ctx, args);
     });
   }
 
-  // fetch
   var rawFetch = window.fetch;
   if (typeof rawFetch === 'function') {
     window.fetch = function (input, init) {
@@ -202,7 +208,6 @@
       var hit = method !== 'GET' && matchSend(url);
       var watch = hit || /\/api\//.test(url);
 
-      // 接管模式：命中发送端点就不再让官方发出，改由本地 CLI 真跑
       if (hit && rawBody && mode() === 'bridge') {
         var taken = takeover(rawFetch, this, arguments, rawBody);
         if (taken) return taken;
@@ -218,7 +223,6 @@
             var copy = res.clone();
             var type = res.headers.get('content-type') || '';
             if (type.indexOf('event-stream') >= 0 || type.indexOf('text/plain') >= 0) {
-              // 流式响应：读前若干字节，够看帧结构
               var reader = copy.body && copy.body.getReader ? copy.body.getReader() : null;
               if (reader) {
                 var chunks = [];
@@ -248,7 +252,6 @@
     };
   }
 
-  // XHR
   var XO = XMLHttpRequest.prototype.open;
   var XS = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (method, url) {
@@ -270,7 +273,6 @@
     return XS.apply(this, arguments);
   };
 
-  // EventSource
   var RawES = window.EventSource;
   if (typeof RawES === 'function') {
     window.EventSource = function (url, cfg) {
@@ -290,129 +292,587 @@
     window.EventSource.prototype = RawES.prototype;
   }
 
-  // ---------- 浮动条 ----------
+  // ---------- 状态 ----------
 
-  var state = null;
-  var bar = null;
-  var timer = null;
+  var S = {
+    data: null,      // /api/web/state 的 data
+    config: null,    // 本机 CLI 当前配置（从 state 里取）
+    models: [],
+    sessions: [],
+    drawer: false,
+    collapsed: false,
+    fresh: get(K.fresh, '0') === '1',
+    busy: false,
+    lastError: ''
+  };
 
-  function css(el, obj) { Object.keys(obj).forEach(function (k) { el.style[k] = obj[k]; }); }
+  var DOCK_ID = 'dbg-dock';
+  var dock = null;
+  var anchorBox = null;
+  var hiddenBox = null;
 
-  function button(label, onclick, color) {
-    var b = document.createElement('button');
-    b.textContent = label;
-    css(b, {
-      margin: '0 4px 4px 0', padding: '3px 8px', fontSize: '12px', lineHeight: '16px',
-      color: '#fff', background: color || '#3a3f4b', border: '0', borderRadius: '4px', cursor: 'pointer'
-    });
-    b.onclick = onclick;
-    return b;
-  }
-
-  function ensureBar() {
-    if (bar && document.body) return bar;
-    if (!document.body) return null;
-    bar = document.createElement('div');
-    bar.id = 'dbg-bridge-bar';
-    css(bar, {
-      position: 'fixed', right: '10px', bottom: '64px', width: '286px', zIndex: '2147483000',
-      background: 'rgba(20,22,28,.92)', color: '#e9ecf2', font: '12px/1.5 -apple-system,system-ui,sans-serif',
-      border: '1px solid rgba(255,255,255,.18)', borderRadius: '8px', padding: '8px 10px',
-      boxShadow: '0 6px 20px rgba(0,0,0,.35)'
-    });
-    document.body.appendChild(bar);
-    return bar;
-  }
-
-  function row(label, value) {
-    return '<div style="display:flex;gap:6px"><span style="opacity:.62;min-width:52px">' + label +
-      '</span><span style="flex:1;word-break:break-all">' + (value || '-') + '</span></div>';
-  }
-
-  function render() {
-    var el = ensureBar();
+  function toast(text, kind) {
+    if (!dock) return;
+    var el = dock.querySelector('.dbg-toast');
     if (!el) return;
-    var s = state;
-    if (!s) {
-      el.innerHTML = '<div style="margin-bottom:6px;font-weight:600">本地 CLI</div>' +
-        '<div style="opacity:.7">没连上 127.0.0.1:8765</div>';
-      el.appendChild(button('填 token', askToken));
-      return;
-    }
-    var tone = { done: '#2ea043', running: '#1f6feb', approval: '#bf8700', stalled: '#d1242f', error: '#d1242f' }[s.status] || '#6e7681';
-    el.innerHTML =
-      '<div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">' +
-        '<span style="width:8px;height:8px;border-radius:50%;background:' + tone + '"></span>' +
-        '<span style="font-weight:600">' + (s.phase || s.status || '-') + '</span>' +
-        '<span style="margin-left:auto;opacity:.55">' + (s.version || '') + '</span>' +
-      '</div>' +
-      row('会话', String(s.conversationId || '').slice(-8)) +
-      row('run', String(s.runId || '').slice(-8)) +
-      row('工作区', s.workspace) +
-      row('模式', (s.mode || '') + ' / ' + (s.permission || '')) +
-      row('探针', '已采 ' + captured + ' 条 · ' + mode());
-    if (s.stalled) {
-      var warn = document.createElement('div');
-      warn.style.cssText = 'margin:6px 0;padding:5px 6px;border-radius:4px;background:rgba(209,36,47,.16);color:#ffb4b4';
-      warn.textContent = '云端还在跑、本地已退出：页面会一直转圈。点「续等」。';
-      el.appendChild(warn);
-    }
-    var actions = document.createElement('div');
-    actions.style.cssText = 'margin-top:6px';
-    if (s.approval) {
-      actions.appendChild(button('允许', function () { act('/api/web/approve', { allow: true, scope: 'once' }); }, '#2ea043'));
-      actions.appendChild(button('本轮全允许', function () { act('/api/web/approve', { allow: true, scope: 'turn' }); }, '#1f6feb'));
-      actions.appendChild(button('拒绝', function () { act('/api/web/approve', { allow: false }); }, '#d1242f'));
-    }
-    if (s.canResume) actions.appendChild(button('续等', function () { act('/api/web/resume'); }, '#bf8700'));
-    if (s.canStop) actions.appendChild(button('停止', function () { act('/api/web/stop'); }, '#d1242f'));
-    actions.appendChild(button('本地发', askSend));
-    actions.appendChild(button(mode() === 'probe' ? '开接管' : '回探针', toggleMode));
-    actions.appendChild(button('填 token', askToken));
-    el.appendChild(actions);
+    el.textContent = text;
+    el.className = 'dbg-toast' + (kind ? ' ' + kind : '');
+    el.style.opacity = '1';
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { el.style.opacity = '0'; }, 6000);
   }
 
-  function act(path, body) {
-    rpc(path, { method: 'POST', body: body || {} }).then(poll).catch(function (e) {
-      alert('调用失败：' + e.message + '\n（先在浮动条里填 token）');
+  // ---------- 主题 ----------
+
+  function isDark() {
+    try {
+      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) return true;
+    } catch (e) {}
+    try {
+      var bg = getComputedStyle(document.body).backgroundColor || '';
+      var m = bg.match(/(\d+)[,\s]+(\d+)[,\s]+(\d+)/);
+      if (m) {
+        var lum = (0.299 * +m[1] + 0.587 * +m[2] + 0.114 * +m[3]) / 255;
+        return lum < 0.5;
+      }
+    } catch (e) {}
+    return true;
+  }
+
+  var STYLE = [
+    '#dbg-dock{position:fixed;z-index:2147483000;box-sizing:border-box;',
+    'font:14px/1.5 -apple-system,system-ui,"PingFang SC","Microsoft YaHei",sans-serif;',
+    'border-radius:18px;border:1px solid rgba(128,128,128,.28);padding:8px 10px 10px;',
+    'box-shadow:0 8px 28px rgba(0,0,0,.18);backdrop-filter:blur(8px);transition:opacity .15s}',
+    '#dbg-dock.dark{background:rgba(28,29,34,.97);color:#e8eaf0}',
+    '#dbg-dock.light{background:rgba(255,255,255,.98);color:#1c1e23}',
+    '#dbg-dock.collapsed{padding:6px 10px}',
+    '#dbg-dock .dbg-head{display:flex;align-items:center;gap:6px;font-size:11.5px;opacity:.85;margin-bottom:6px;cursor:default}',
+    '#dbg-dock .dbg-dot{width:7px;height:7px;border-radius:50%;flex:0 0 auto;background:#6e7681}',
+    '#dbg-dock .dbg-dot.on{background:#2ea043;box-shadow:0 0 6px rgba(46,160,67,.7)}',
+    '#dbg-dock .dbg-meta{opacity:.66;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}',
+    '#dbg-dock .dbg-mini{border:0;background:transparent;color:inherit;opacity:.6;font-size:11.5px;cursor:pointer;padding:2px 4px;border-radius:6px}',
+    '#dbg-dock .dbg-mini:hover{opacity:1;background:rgba(128,128,128,.16)}',
+    '#dbg-dock .dbg-body{display:flex;align-items:flex-end;gap:8px}',
+    '#dbg-dock textarea{flex:1;min-height:44px;max-height:150px;resize:none;border:0;outline:0;background:transparent;color:inherit;',
+    'font:14px/1.55 inherit;padding:10px 2px;box-sizing:border-box}',
+    '#dbg-dock textarea::placeholder{opacity:.4}',
+    '#dbg-dock .dbg-send{width:34px;height:34px;border-radius:50%;border:0;cursor:pointer;flex:0 0 auto;',
+    'background:#1f6feb;color:#fff;font-size:15px;display:flex;align-items:center;justify-content:center}',
+    '#dbg-dock .dbg-send.stop{background:#d1242f}',
+    '#dbg-dock .dbg-send[disabled]{opacity:.4;cursor:default}',
+    '#dbg-dock .dbg-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center}',
+    '#dbg-dock .dbg-chip{display:inline-flex;align-items:center;gap:4px;max-width:46%;padding:3px 8px;border-radius:10px;',
+    'background:rgba(128,128,128,.14);font-size:11.5px;white-space:nowrap;overflow:hidden}',
+    '#dbg-dock .dbg-chip.fresh{background:rgba(31,111,235,.22);color:#79b8ff}',
+    '#dbg-dock .dbg-chip button{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:0;opacity:.9}',
+    '#dbg-dock .dbg-chip select{border:0;background:transparent;color:inherit;font:inherit;max-width:110px;outline:0;cursor:pointer}',
+    '#dbg-dock .dbg-chip .lab{opacity:.55}',
+    '#dbg-dock .dbg-drawer{margin-top:8px;padding-top:8px;border-top:1px solid rgba(128,128,128,.22);display:none}',
+    '#dbg-dock .dbg-drawer.open{display:block}',
+    '#dbg-dock .dbg-row{display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:12px}',
+    '#dbg-dock .dbg-row>span{opacity:.6;flex:0 0 68px}',
+    '#dbg-dock .dbg-row input[type=text],#dbg-dock .dbg-row input[type=number]{flex:1;min-width:0;border:1px solid rgba(128,128,128,.3);',
+    'border-radius:8px;background:transparent;color:inherit;font:12px/1.4 inherit;padding:5px 8px;outline:0}',
+    '#dbg-dock .dbg-row select{flex:1;min-width:0;border:1px solid rgba(128,128,128,.3);border-radius:8px;background:transparent;',
+    'color:inherit;font:12px/1.4 inherit;padding:5px 6px;outline:0}',
+    '#dbg-dock .dbg-logs{margin-top:6px;max-height:84px;overflow:auto;font:11px/1.5 ui-monospace,Consolas,monospace;opacity:.6;white-space:pre-wrap}',
+    '#dbg-dock .dbg-approve{margin-top:8px;padding:8px;border-radius:10px;background:rgba(191,135,0,.16);font-size:12px}',
+    '#dbg-dock .dbg-approve .dbg-ask{opacity:.85;margin-bottom:6px;word-break:break-all}',
+    '#dbg-dock .dbg-approve button{margin-right:6px;padding:4px 10px;border-radius:8px;border:0;font-size:12px;cursor:pointer;color:#fff}',
+    '#dbg-dock .dbg-warn{margin-top:8px;padding:7px 9px;border-radius:10px;background:rgba(209,36,47,.16);color:#ff9b9b;font-size:12px}',
+    '#dbg-dock .dbg-toast{margin-top:6px;font-size:11.5px;opacity:0;transition:opacity .2s;word-break:break-all;color:#9cc4ff}',
+    '#dbg-dock .dbg-toast.warn{color:#ffb4b4}',
+    '#dbg-dock .dbg-tip{font-size:11px;opacity:.45;margin-top:6px;line-height:1.45}'
+  ].join('');
+
+  function injectStyle() {
+    if (document.getElementById('dbg-dock-style')) return;
+    var st = document.createElement('style');
+    st.id = 'dbg-dock-style';
+    st.textContent = STYLE;
+    (document.head || document.documentElement).appendChild(st);
+  }
+
+  // ---------- 找到官方输入框，贴合它的位置 ----------
+
+  function findAnchor() {
+    var list = [].slice.call(document.querySelectorAll('textarea, [contenteditable="true"]'));
+    var best = null;
+    var bestArea = 0;
+    list.forEach(function (el) {
+      if (el.closest && el.closest('#' + DOCK_ID)) return;
+      var r = el.getBoundingClientRect();
+      if (r.width < 180 || r.height < 18) return;
+      if (r.top < window.innerHeight * 0.4) return;
+      var area = r.width * r.height;
+      if (area > bestArea) { bestArea = area; best = el; }
+    });
+    return best;
+  }
+
+  function composerBox(el) {
+    var node = el;
+    var i = 0;
+    while (node && node !== document.body && i < 6) {
+      var r = node.getBoundingClientRect();
+      if (r.width > 300 && r.height > 40 && r.height < 300) return node;
+      node = node.parentElement;
+      i += 1;
+    }
+    return el;
+  }
+
+  function dockGeometry() {
+    if (!dock) return;
+    var anchor = findAnchor();
+    var box = anchor ? composerBox(anchor) : null;
+    if (box !== anchorBox) {
+      if (hiddenBox && hiddenBox !== box) hiddenBox.style.visibility = '';
+      anchorBox = box;
+    }
+    if (box && !S.collapsed) {
+      var r = box.getBoundingClientRect();
+      dock.style.left = Math.round(r.left) + 'px';
+      dock.style.width = Math.round(r.width) + 'px';
+      dock.style.bottom = Math.max(6, Math.round(window.innerHeight - r.bottom)) + 'px';
+      // 官方输入框让位：我们的框完全盖住它，避免两个输入框叠着
+      if (box && box.style.visibility !== 'hidden') {
+        box.style.visibility = 'hidden';
+        hiddenBox = box;
+      }
+    } else {
+      if (hiddenBox) { hiddenBox.style.visibility = ''; hiddenBox = null; }
+      var w = Math.min(760, window.innerWidth - 24);
+      dock.style.left = Math.round((window.innerWidth - w) / 2) + 'px';
+      dock.style.width = w + 'px';
+      dock.style.bottom = '14px';
+    }
+  }
+
+  // ---------- 构建 ----------
+
+  function el(tag, attrs, text) {
+    var node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (k) {
+      if (k === 'class') node.className = attrs[k];
+      else if (k === 'style') node.style.cssText = attrs[k];
+      else node.setAttribute(k, attrs[k]);
+    });
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function build() {
+    if (dock || !document.body) return dock;
+    injectStyle();
+
+    dock = el('div', { id: DOCK_ID, class: isDark() ? 'dark' : 'light' });
+    dock.innerHTML = [
+      '<div class="dbg-head">',
+        '<span class="dbg-dot"></span>',
+        '<span class="dbg-meta">连接中…</span>',
+        '<button class="dbg-mini" data-act="mode">探针</button>',
+        '<button class="dbg-mini" data-act="min">—</button>',
+      '</div>',
+      '<div class="dbg-body">',
+        '<textarea class="dbg-input" rows="1" placeholder="发消息…（走本机 CLI）"></textarea>',
+        '<button class="dbg-send" data-act="send" title="发送">➤</button>',
+      '</div>',
+      '<div class="dbg-chips">',
+        '<span class="dbg-chip"><span class="lab">会话</span><select data-k="cid"></select></span>',
+        '<span class="dbg-chip"><span class="lab">模式</span><select data-k="mode">',
+          '<option value="work">work</option><option value="chat">chat</option></select></span>',
+        '<span class="dbg-chip"><span class="lab">模型</span><select data-k="model"></select></span>',
+        '<span class="dbg-chip"><span class="lab">推理</span><select data-k="reasoning">',
+          '<option value="">默认</option><option value="low">low</option><option value="medium">medium</option>',
+          '<option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option></select></span>',
+        '<span class="dbg-chip"><span class="lab">审批</span><select data-k="permission">',
+          '<option value="ask_risky">风险时问</option><option value="ask_always">每次都问</option>',
+          '<option value="always_allow">全放行</option></select></span>',
+        '<span class="dbg-chip"><button data-act="fresh">新会话</button></span>',
+        '<span class="dbg-chip"><button data-act="drawer">更多</button></span>',
+      '</div>',
+      '<div class="dbg-drawer">',
+        '<div class="dbg-row"><span>工作区</span><input type="text" data-k="workspace" placeholder="留空 = 启动目录"></div>',
+        '<div class="dbg-row"><span>超时(秒)</span><input type="number" data-k="timeout" min="30" max="3600" step="30"></div>',
+        '<div class="dbg-row"><span>项目</span><input type="text" data-k="project" placeholder="CLI --project"></div>',
+        '<div class="dbg-row"><span>MCP</span><input type="text" data-k="mcp" placeholder="逗号分隔，可空"></div>',
+        '<div class="dbg-row"><span>附件</span><input type="text" data-k="attach" placeholder="本机绝对路径，逗号分隔"></div>',
+        '<div class="dbg-row"><span>JSON</span><input type="text" data-k="reply_schema" placeholder="留空 = 不要结构化回复"></div>',
+        '<div class="dbg-row"><span>技能</span><select data-k="skills"><option value="1">启用</option><option value="0">关闭</option></select>',
+          '<span>企业知识</span><select data-k="enterprise"><option value="0">关</option><option value="1">开</option></select></div>',
+        '<div class="dbg-row"><span>profile</span><input type="text" data-k="profile" placeholder="CLI --profile"></div>',
+        '<div class="dbg-logs"></div>',
+        '<div class="dbg-tip">这里的选项直接写进本机 CLI 配置，等价于 GUI 设置页。</div>',
+      '</div>',
+      '<div class="dbg-approve" style="display:none">',
+        '<div class="dbg-ask"></div>',
+        '<button data-allow="once" style="background:#2ea043">允许</button>',
+        '<button data-allow="turn" style="background:#1f6feb">本轮全允许</button>',
+        '<button data-allow="no" style="background:#d1242f">拒绝</button>',
+      '</div>',
+      '<div class="dbg-warn" style="display:none"></div>',
+      '<div class="dbg-toast"></div>'
+    ].join('');
+
+    document.body.appendChild(dock);
+
+    var ta = dock.querySelector('.dbg-input');
+    ta.addEventListener('input', function () {
+      ta.style.height = 'auto';
+      ta.style.height = Math.min(150, Math.max(44, ta.scrollHeight)) + 'px';
+    });
+    ta.addEventListener('keydown', function (ev) {
+      ev.stopPropagation();
+      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !ev.ctrlKey && !ev.altKey) {
+        ev.preventDefault();
+        sendText();
+      }
+    });
+
+    dock.addEventListener('click', function (ev) {
+      var target = ev.target;
+      var act = target.getAttribute && target.getAttribute('data-act');
+      if (act === 'send') {
+        if (dock.querySelector('.dbg-send').classList.contains('stop')) doStop();
+        else sendText();
+        return;
+      }
+      if (act === 'min') {
+        S.collapsed = !S.collapsed;
+        dock.classList.toggle('collapsed', S.collapsed);
+        dock.querySelector('.dbg-body').style.display = S.collapsed ? 'none' : 'flex';
+        dock.querySelector('.dbg-chips').style.display = S.collapsed ? 'none' : 'flex';
+        dock.querySelector('.dbg-drawer').classList.toggle('open', !S.collapsed && S.drawer);
+        dock.querySelector('[data-act="min"]').textContent = S.collapsed ? '＋' : '—';
+        dockGeometry();
+        return;
+      }
+      if (act === 'mode') {
+        set(K.mode, mode() === 'probe' ? 'bridge' : 'probe');
+        paint();
+        return;
+      }
+      if (act === 'fresh') {
+        S.fresh = !S.fresh;
+        set(K.fresh, S.fresh ? '1' : '0');
+        paint();
+        return;
+      }
+      if (act === 'drawer') {
+        S.drawer = !S.drawer;
+        dock.querySelector('.dbg-drawer').classList.toggle('open', S.drawer);
+        if (S.drawer) loadModels();
+        return;
+      }
+      var allow = target.getAttribute && target.getAttribute('data-allow');
+      if (allow) {
+        act2('/api/web/approve', allow === 'no' ? { allow: false } : { allow: true, scope: allow });
+      }
+    });
+
+    dock.addEventListener('change', function (ev) {
+      var key = ev.target.getAttribute && ev.target.getAttribute('data-k');
+      if (!key) return;
+      if (key === 'cid') {
+        var cid = ev.target.value;
+        if (cid === '__new__') { S.fresh = true; set(K.fresh, '1'); paint(); return; }
+        switchSession(cid);
+        return;
+      }
+      var value = ev.target.value;
+      if (key === 'skills' || key === 'enterprise') value = value === '1';
+      if (key === 'timeout') value = parseInt(value, 10) || 600;
+      if (key === 'mcp') value = String(value).split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+      if (key === 'attach') value = String(value).split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+      if (key === 'reply_schema') {
+        act2('/api/web/config', { expect_json: !!String(value).trim(), reply_schema: value });
+        return;
+      }
+      var body = {};
+      body[key] = value;
+      act2('/api/web/config', body);
+    });
+
+    dockGeometry();
+    return dock;
+  }
+
+  // ---------- 动作 ----------
+
+  function act2(path, body) {
+    return rpc(path, { method: 'POST', body: body || {} }).then(function (r) {
+      if (r && r.ok === false) toast(r.error || '失败', 'warn');
+      pollSoon();
+      return r;
+    }).catch(function (e) {
+      toast('调用失败：' + (e.message || e) + '（检查 token）', 'warn');
     });
   }
 
-  function askToken() {
-    var v = prompt('本机 GUI 启动时终端打印的「桥接」token：', token());
-    if (v) { set(K.token, v.trim()); poll(); }
-  }
-
-  function askSend() {
-    var text = prompt('用本地 CLI 发一条（会写进当前云端会话）：');
+  function sendText() {
+    if (!dock) return;
+    var ta = dock.querySelector('.dbg-input');
+    var text = (ta.value || '').trim();
     if (!text) return;
-    var cid = (state && state.conversationId) || cidFromLocation();
-    act('/api/web/send', { text: text, conversationId: cid || '' });
+    if (S.data && S.data.canSend === false) { toast('上一轮还没结束', 'warn'); return; }
+    var body = { text: text };
+    var cid = (S.data && S.data.conversationId) || '';
+    if (cid && !S.fresh) body.conversationId = cid;
+    if (S.fresh || !cid) body.fresh = true;
+    if (S.config) {
+      if (S.config.mode) body.mode = S.config.mode;
+      if (S.config.workspace) body.workspace = S.config.workspace;
+      if (S.config.permission) body.permission = S.config.permission;
+      if (S.config.model) body.model = S.config.model;
+      if (S.config.timeout) body.timeout = S.config.timeout;
+    }
+    ta.value = '';
+    ta.style.height = '44px';
+    S.busy = true;
+    paint();
+    rpc('/api/web/send', { method: 'POST', body: body }).then(function (r) {
+      S.busy = false;
+      if (!r || !r.ok) {
+        toast('没发出去：' + ((r && r.error) || '无响应'), 'warn');
+        ta.value = text;
+      } else {
+        if (S.fresh) { S.fresh = false; set(K.fresh, '0'); }
+        toast('已交给本地 CLI：run ' + (r.runId || '（新会话待回填）'));
+      }
+      paint();
+      pollSoon();
+    }).catch(function (e) {
+      S.busy = false;
+      ta.value = text;
+      toast('连不上本机服务：' + (e.message || e), 'warn');
+      paint();
+    });
   }
 
-  function toggleMode() {
-    var next = mode() === 'probe' ? 'bridge' : 'probe';
-    set(K.mode, next);
-    render();
+  function doStop() {
+    act2('/api/web/stop', {});
   }
 
-  function cidFromLocation() {
-    var m = String(location.href).match(/(\d{12,24})/);
-    return m ? m[1] : '';
+  function switchSession(cid) {
+    if (!cid) return;
+    rpc('/api/web/switch', { method: 'POST', body: { conversationId: cid } }).then(function (r) {
+      if (r && r.ok === false) toast(r.error || '切换失败', 'warn');
+      pollSoon();
+    }).catch(function () { toast('切换失败：连不上本机', 'warn'); });
   }
+
+  function pollSoon() {
+    setTimeout(poll, 120);
+  }
+
+  function loadModels() {
+    if (S.models.length) return;
+    rpc('/api/web/models').then(function (r) {
+      if (r && r.ok) { S.models = r.models || []; paint(); }
+    }).catch(function () {});
+  }
+
+  function loadSessions() {
+    rpc('/api/web/sessions').then(function (r) {
+      if (r && r.ok) { S.sessions = r.sessions || []; paint(); }
+    }).catch(function () {});
+  }
+
+  // ---------- 渲染 ----------
+
+  function opt(value, label, current) {
+    var o = document.createElement('option');
+    o.value = value;
+    o.textContent = label;
+    if (String(current == null ? '' : current) === String(value)) o.selected = true;
+    return o;
+  }
+
+  function paint() {
+    if (!dock) return;
+    dock.className = (isDark() ? 'dark' : 'light') + (S.collapsed ? ' collapsed' : '');
+
+    var d = S.data;
+    var dot = dock.querySelector('.dbg-dot');
+    var meta = dock.querySelector('.dbg-meta');
+    if (dot) dot.classList.toggle('on', net.ok);
+    if (meta) {
+      if (!net.ok) {
+        meta.textContent = net.error || '没连上 127.0.0.1:8765';
+      } else {
+        var parts = ['CLI ' + (d && d.version ? d.version : '?')];
+        parts.push(net.latency + 'ms');
+        if (d && d.profile) parts.push(d.profile);
+        if (d) {
+          if (d.status === 'running' || d.status === 'approval' || d.status === 'stalled') {
+            parts.push((d.phase || d.status) + (d.elapsed ? ' ' + d.elapsed + 's' : ''));
+          } else {
+            parts.push('空闲');
+          }
+          if (d.runId) parts.push('run ' + String(d.runId).slice(-6));
+        }
+        meta.textContent = parts.join(' · ');
+      }
+    }
+
+    var modeBtn = dock.querySelector('[data-act="mode"]');
+    if (modeBtn) {
+      modeBtn.textContent = mode() === 'bridge' ? '接管中' : '探针';
+      modeBtn.style.color = mode() === 'bridge' ? '#79b8ff' : '';
+    }
+
+    // 会话
+    var cidSel = dock.querySelector('select[data-k="cid"]');
+    if (cidSel) {
+      var cur = (d && d.conversationId) || '';
+      var want = cur || '__new__';
+      var sig = S.sessions.map(function (s) { return s.id; }).join(',') + '|' + want;
+      if (cidSel.__sig !== sig) {
+        cidSel.__sig = sig;
+        cidSel.innerHTML = '';
+        if (!cur) cidSel.appendChild(opt('__new__', '新会话', '__new__'));
+        S.sessions.forEach(function (s) {
+          cidSel.appendChild(opt(s.id, (s.title || s.id).slice(0, 14), want));
+        });
+        if (cur && !S.sessions.some(function (s) { return s.id === cur; })) {
+          cidSel.appendChild(opt(cur, '当前 ' + cur.slice(-6), cur));
+        }
+        cidSel.appendChild(opt('__new__', '＋ 新会话', '__new__'));
+      }
+    }
+
+    // 模式/模型/推理/审批
+    var setSel = function (key, value) {
+      var node = dock.querySelector('select[data-k="' + key + '"]');
+      if (node && value != null) node.value = String(value);
+    };
+    var cfg = d || {};
+    setSel('mode', cfg.mode || 'work');
+    setSel('reasoning', cfg.reasoning || '');
+    setSel('permission', cfg.permission || 'ask_risky');
+
+    var modelSel = dock.querySelector('select[data-k="model"]');
+    if (modelSel) {
+      var current = cfg.model || '';
+      var msig = S.models.map(function (m) { return m.name; }).join(',') + '|' + current;
+      if (modelSel.__sig !== msig) {
+        modelSel.__sig = msig;
+        modelSel.innerHTML = '';
+        modelSel.appendChild(opt('', '默认', current));
+        S.models.forEach(function (m) {
+          modelSel.appendChild(opt(m.name, String(m.name).slice(0, 12), current));
+        });
+        if (current && !S.models.some(function (m) { return m.name === current; })) {
+          modelSel.appendChild(opt(current, String(current).slice(0, 12), current));
+        }
+      }
+    }
+
+    // 新会话 chip 高亮
+    var freshChip = dock.querySelector('[data-act="fresh"]');
+    if (freshChip) {
+      var wrap = freshChip.parentElement;
+      wrap.className = 'dbg-chip' + (S.fresh ? ' fresh' : '');
+      freshChip.textContent = S.fresh ? '新会话 ✓' : '新会话';
+    }
+
+    // 发送 / 停止
+    var sendBtn = dock.querySelector('.dbg-send');
+    var canStop = d && d.canStop;
+    var running = d && (d.status === 'running' || d.status === 'approval');
+    if (sendBtn) {
+      sendBtn.classList.toggle('stop', !!canStop && !S.busy);
+      sendBtn.textContent = (canStop && !S.busy) ? '■' : '➤';
+      sendBtn.disabled = !net.ok || (canStop ? false : (S.busy || (d && d.canSend === false)));
+    }
+
+    // 抽屉字段回填（不打断输入）
+    var fill = function (key, value, isCheck) {
+      var node = dock.querySelector('[data-k="' + key + '"]');
+      if (!node || document.activeElement === node) return;
+      if (node.tagName === 'SELECT') node.value = String(value);
+      else node.value = value == null ? '' : String(value);
+    };
+    fill('workspace', cfg.workspace || '');
+    fill('timeout', cfg.timeout || 600);
+    fill('project', cfg.project || '');
+    fill('mcp', (cfg.mcp || []).join(','));
+    fill('attach', (cfg.attach || []).join(','));
+    fill('reply_schema', cfg.replySchema || '');
+    fill('profile', cfg.profile || '');
+    var sk = dock.querySelector('[data-k="skills"]');
+    if (sk) sk.value = cfg.skills === false ? '0' : '1';
+    var ent = dock.querySelector('[data-k="enterprise"]');
+    if (ent) ent.value = cfg.enterprise ? '1' : '0';
+
+    // 日志
+    var logs = dock.querySelector('.dbg-logs');
+    if (logs && d && d.logs) {
+      logs.textContent = d.logs.slice(-8).join('\n').slice(-800);
+    }
+
+    // 审批
+    var box = dock.querySelector('.dbg-approve');
+    if (box) {
+      if (d && d.approval) {
+        box.style.display = 'block';
+        var ask = box.querySelector('.dbg-ask');
+        var detail = d.approval.detail || d.approval.command || d.approval.tool || '';
+        ask.textContent = '需要你确认：' + String(detail).slice(0, 160);
+      } else {
+        box.style.display = 'none';
+      }
+    }
+
+    // 卡住提示
+    var warn = dock.querySelector('.dbg-warn');
+    if (warn) {
+      if (d && d.stalled) {
+        warn.style.display = 'block';
+        warn.innerHTML = '云端还在跑、本地已退出，页面会一直转圈。点这续等：<button data-act="resume" style="margin-left:6px;border:0;border-radius:8px;padding:3px 8px;background:#bf8700;color:#fff;font-size:12px;cursor:pointer">续等</button>';
+      } else {
+        warn.style.display = 'none';
+      }
+    }
+  }
+
+  // 续等按钮（动态插入，单独挂一次）
+  document.addEventListener('click', function (ev) {
+    var t = ev.target;
+    if (t && t.getAttribute && t.getAttribute('data-act') === 'resume') {
+      act2('/api/web/resume', {});
+    }
+  }, true);
+
+  // ---------- 轮询 ----------
+
+  var timer = null;
+  var slowTick = 0;
 
   function poll() {
     rpc('/api/web/state').then(function (res) {
-      state = res.data || null;
+      S.data = (res && res.data) || null;
+      if (S.data) { S.config = S.data; }
+      if (!S.sessions.length) loadSessions();
     }).catch(function () {
-      state = null;
-    }).finally(render);
+      S.data = null;
+    }).finally(function () {
+      paint();
+      slowTick += 1;
+      if (slowTick % 8 === 0) { dockGeometry(); loadSessions(); }
+      if (slowTick % 40 === 0) S.models = [];
+    });
   }
 
   function boot() {
     if (!document.body) { setTimeout(boot, 300); return; }
+    build();
+    paint();
     poll();
-    if (!timer) timer = setInterval(poll, 1500);
+    if (!timer) timer = setInterval(poll, 1200);
+    window.addEventListener('resize', function () { setTimeout(dockGeometry, 60); });
   }
 
   if (document.readyState === 'loading') {
