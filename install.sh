@@ -311,6 +311,7 @@ fi
 say ""
 say "装好了。"
 say "  起服务：doubao-gui start"
+say "  仅桥接：doubao-gui serve    # 只开 /api/web/*，默认 8989，不起聊天界面"
 say "  一键用：doubao-gui run      # 起服务 + 打开界面"
 say "  看状态：doubao-gui status"
 say "  看版本：doubao-gui version   # 代码版本 vs 线上版本"

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.20
+// @version      0.1.21
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,10 +16,23 @@
 
   // 0.1.19：地址可覆盖（localStorage.dbg.bridge.base），默认仍是 8765
   // 0.1.20：后端修了运行中状态卡「待审批」，脚本本身行为不变
-  var DEFAULT_BASE = 'http://127.0.0.1:8765';
-  var BASE = (function () {
-    try { return localStorage.getItem('dbg.bridge.base') || DEFAULT_BASE; } catch (e) { return DEFAULT_BASE; }
+  // 0.1.21：优先连只跑桥接的 8989，不通再回落 8765（完整 GUI），哪边活着用哪边
+  var DEFAULT_BASES = ['http://127.0.0.1:8989', 'http://127.0.0.1:8765'];
+  var BASES = (function () {
+    try {
+      var saved = localStorage.getItem('dbg.bridge.base');
+      if (saved) return [saved];
+    } catch (e) {}
+    return DEFAULT_BASES.slice();
   })();
+  var baseIndex = 0;
+  var BASE = BASES[0];
+
+  function rotateBase() {
+    if (BASES.length < 2) return;
+    baseIndex = (baseIndex + 1) % BASES.length;
+    BASE = BASES[baseIndex];
+  }
   var K = {
     token: 'dbg.bridge.token',
     mode: 'dbg.bridge.mode',
@@ -93,7 +106,7 @@
       return res.json();
     }, function (e) {
       net.ok = false;
-      net.error = '连不上 127.0.0.1:8765';
+      net.error = '连不上 ' + BASE.replace('http://', '');
       throw e;
     });
   }
@@ -562,8 +575,8 @@
       }
       if (act === 'copy-start') {
         var win = /Windows/i.test(navigator.userAgent || '');
-        var cmd = win ? 'python D:\\PYPJ\\doubao-cli-gui\\server.py --idle-exit 300'
-                      : 'doubao-gui --idle-exit 300';
+        var cmd = win ? 'python D:\\PYPJ\\doubao-cli-gui\\server.py --bridge-only --idle-exit 300'
+                      : 'doubao-gui serve';
         try {
           navigator.clipboard.writeText(cmd);
           toast('已复制：' + cmd);
@@ -757,7 +770,7 @@
     if (dot) dot.classList.toggle('on', net.ok);
     if (meta) {
       if (!net.ok) {
-        meta.textContent = net.error || '没连上 127.0.0.1:8765';
+        meta.textContent = net.error || ('没连上 ' + BASE.replace('http://', ''));
       } else {
         var parts = ['CLI ' + (d && d.version ? d.version : '?')];
         parts.push(net.latency + 'ms');
@@ -921,6 +934,7 @@
       }
     }).catch(function () {
       S.data = null;
+      rotateBase();  // 0.1.21：换一个候选端口再试（8989 ↔ 8765）
       if (!S.offline) {
         S.offline = true;
         S.offlineSince = Date.now();

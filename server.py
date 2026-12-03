@@ -65,6 +65,11 @@ LAST_HIT = {"at": time.time()}
 LAST_HIT_LOCK = threading.Lock()
 
 
+# 0.1.21：bridge-only。只服务 /api/web/*，不开页面、不开 SSE。
+# 这样注入端可以独占 8766，GUI 想用 8765 随时另起，互不干扰。
+BRIDGE_ONLY = False
+
+
 def _touch() -> None:
     """每次请求盖一个时间戳，闲下来才好判断能不能退出。"""
     with LAST_HIT_LOCK:
@@ -429,6 +434,15 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json(self._web_models())
             return
+        if BRIDGE_ONLY:
+            # 0.1.21：只跑桥接时，页面/SSE/GUI 接口一律拒绝，避免两个实例抢同一份状态
+            self._json({
+                "ok": False,
+                "bridge": True,
+                "bridgeOnly": True,
+                "error": "当前是 bridge-only 模式，只提供 /api/web/*",
+            }, 404)
+            return
         if path == "/api/events":
             self._sse()
             return
@@ -554,6 +568,10 @@ class Handler(BaseHTTPRequestHandler):
         payload = self._read_json()
         if path.startswith("/api/web/"):
             self._web_route(path, payload)
+            return
+        if BRIDGE_ONLY:
+            self._json({"ok": False, "bridgeOnly": True,
+                        "error": "当前是 bridge-only 模式，只提供 /api/web/*"}, 404)
             return
         if path == "/api/send":
             try:
@@ -1309,7 +1327,9 @@ def resolve_bin(config: dict) -> tuple:
 
 
 def serve(host: str, port: int, open_url: bool, bin_override: str = "", bin_args_override=None,
-          idle_exit: int = 0) -> int:
+          idle_exit: int = 0, bridge_only: bool = False) -> int:
+    global BRIDGE_ONLY
+    BRIDGE_ONLY = bool(bridge_only)
     config = core.load_config()
     if bin_override:
         config["bin"] = bin_override
@@ -1346,16 +1366,19 @@ def serve(host: str, port: int, open_url: bool, bin_override: str = "", bin_args
     server.daemon_threads = True
 
     address = f"http://{host}:{port}"
-    print("doubao-cli-gui 已启动")
+    print("doubao-cli-gui 已启动" + ("（仅桥接）" if BRIDGE_ONLY else ""))
     print(f"  地址    {address}")
     print(f"  工作区  {config.get('workspace')}")
     print(f"  profile {config.get('profile') or 'default'} · 权限 {config.get('permission')}")
     print(f"  桥接    {config.get('bridge_token')}（网页脚本里填这个）")
+    if BRIDGE_ONLY:
+        print("  仅桥接  只提供 /api/web/*，不提供页面与 SSE；GUI 可另起一个实例")
+        print("  用户脚本  %s/api/web/userscript?t=<token>" % address)
     if idle_exit:
         print("  空闲退出  无请求 %ds 后自动退出并释放端口" % idle_exit)
     print("  Ctrl+C 停止")
 
-    if open_url:
+    if open_url and not BRIDGE_ONLY:
         opener = shutil.which("termux-open-url")
         try:
             if opener:
@@ -1377,14 +1400,19 @@ def serve(host: str, port: int, open_url: bool, bin_override: str = "", bin_args
 def main(argv: list) -> int:
     parser = argparse.ArgumentParser(description="doubao-cli-gui")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=None,
+                        help="默认 8765；--bridge-only 时默认 8989")
+    parser.add_argument("--bridge-only", action="store_true",
+                        help="只提供 /api/web/*（注入端用），不服务页面与 SSE")
     parser.add_argument("--open", action="store_true", help="启动后用浏览器打开")
     parser.add_argument("--idle-exit", type=int, default=0,
                         help="无请求 N 秒后自动退出并释放端口（0=不退出）")
     parser.add_argument("--bin", default="", help="CLI 可执行文件路径（默认读配置里的 bin）")
     parser.add_argument("--bin-arg", action="append", default=[], help="bin 前面的固定参数，可重复，例如入口脚本")
     args = parser.parse_args(argv)
-    return serve(args.host, args.port, args.open, args.bin, args.bin_arg, args.idle_exit)
+    port = args.port or (8989 if args.bridge_only else 8765)
+    return serve(args.host, port, args.open, args.bin, args.bin_arg, args.idle_exit,
+                 args.bridge_only)
 
 
 if __name__ == "__main__":

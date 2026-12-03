@@ -64,14 +64,15 @@
 ## 装上注入（三步）
 
 ```bash
-# 1) 起服务（Termux 里）
-doubao-gui start                 # 默认 127.0.0.1:8765
-doubao-gui start --idle-exit 300 # 或者：空闲 300 秒自动退出，端口不常驻
+# 1) 起服务（Termux 里）——两种都行，注入端会自己挑活着的那个
+doubao-gui serve   # 只跑桥接，默认 127.0.0.1:8989，不起聊天界面
+doubao-gui start   # 完整服务，默认 127.0.0.1:8765（含自建前端页面）
 ```
 
 ```bash
 # 2) 下载自带 token 的用户脚本
-# 浏览器打开：http://127.0.0.1:8765/api/web/userscript?t=<你的 token>
+# 浏览器打开：http://127.0.0.1:8989/api/web/userscript?t=<你的 token>
+# （用 doubao-gui start 起的话，把 8989 换成 8765）
 # 直接落盘成 doubao-bridge.user.js
 ```
 
@@ -81,15 +82,24 @@ doubao-gui start --idle-exit 300 # 或者：空闲 300 秒自动退出，端口�
 
 手机上不想装扩展也可以：把脚本内容做成书签小工具（bookmarklet）在页面里手动执行一次，效果一样，只是刷新页面要重跑。
 
-### 不想长期占 8765
+### 只开桥接，不占 8765
 
-`--idle-exit N` 让服务在没有页面请求、也没有任务在跑时自动退出（默认不发这个参数就是常驻）。注入端发现服务没了会缩成小条，你点一下「复制启动命令」去 Termux 里拉起来，1.2 秒内自动接上，不用刷新页面。
+`doubao-gui serve` 是 **bridge-only**：只提供 `/api/web/*`，不开页面、不开 SSE，默认跑在 **8989**，8765 留给 GUI 或别的进程。等价于：
 
-地址不是 8765 也能改：
+```bash
+python3 server.py --bridge-only            # 默认 8989
+python3 server.py --bridge-only --port 9001
+```
+
+注入端会先试 `8989`，连不上再回落 `8765`，两个端口的实例哪个活着用哪个；也可以在页面里写死：
 
 ```js
-localStorage['dbg.bridge.base'] = 'http://127.0.0.1:8899'
+localStorage['dbg.bridge.base'] = 'http://127.0.0.1:8989'
 ```
+
+怕它一直占着端口，就加 `--idle-exit N`（bridge-only 也认）：无请求 N 秒自动退出。注入端发现服务没了会缩成小条，点「复制启动命令」拉起来，1.2 秒内自动接上，不用刷新页面。
+
+`--bridge-only` 下访问 `/`、`/api/state`、`/api/events` 一律 404（带 `bridgeOnly: true`），避免两个实例抢同一份会话状态。
 
 ### 桥接接口（都在 `/api/web/*`，只对本机开放）
 
