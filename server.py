@@ -254,6 +254,16 @@ class Handler(BaseHTTPRequestHandler):
             # 页面开了新会话：chat 会话不能接 work 任务（CLI 会报 requires --mode work）
             session.new_session()
         cid = str(payload.get("conversationId") or "").strip()
+        # 0.1.32：带了会话号却没带 expectCid，说明是 0.1.27 之前的旧脚本。
+        # 这种请求以前会被默默切过去发掉，页面在 A、消息落到 B 就是这么来的。
+        # 宁可这条不发，也不让它落错会话。
+        if cid and not str(payload.get("expectCid") or "").strip():
+            return {
+                "ok": False,
+                "error": "脚本没带会话核对信息（expectCid），这条没发，避免落错会话",
+                "hint": "页面里跑的是旧版脚本：刷新页面，重新注入 / 重新下载用户脚本",
+                "conversationId": cid,
+            }
         if cid and cid != session.conversation_id:
             switched = session.switch(cid)
             if not switched.get("ok"):
