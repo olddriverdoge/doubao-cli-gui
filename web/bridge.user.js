@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.22
+// @version      0.1.23
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -38,7 +38,8 @@
     token: 'dbg.bridge.token',
     mode: 'dbg.bridge.mode',
     rule: 'dbg.bridge.rule',
-    fresh: 'dbg.bridge.fresh'
+    fresh: 'dbg.bridge.fresh',
+    collapsed: 'dbg.bridge.collapsed'   // 0.1.23：收起状态要记住，否则每次 poll 又弹回来
   };
   // 由 /api/web/bridge.js?t=<token> 注入，书签方式就不用再手填
   var FALLBACK_TOKEN = (typeof window !== 'undefined' && window.__DBG_BRIDGE_TOKEN__) || '';
@@ -49,7 +50,9 @@
   function set(key, value) {
     try { localStorage.setItem(key, String(value)); } catch (e) {}
   }
-  function mode() { return get(K.mode, 'probe'); }
+  // 0.1.23：默认就是「接管中」。以前默认 probe（只抓包不改行为），用户装完以为在用 CLI，
+  // 其实消息走的还是云端；要逆向官方协议时再手动切回探针。
+  function mode() { return get(K.mode, 'bridge'); }
   function token() { return get(K.token, '') || FALLBACK_TOKEN; }
 
   // ---------- 发送端点识别 ----------
@@ -70,6 +73,18 @@
     return rules().some(function (pat) {
       try { return new RegExp(pat, 'i').test(url); } catch (e) { return false; }
     });
+  }
+
+  // 官方页面的「停止/取消」只把云端那一轮标记停掉，本地 CLI 还在跑。
+  // 0.1.23 起命中这类请求时顺手也调一次 /api/web/stop，让两边一起停。
+  function isStop(url) {
+    return /(stop|cancel|abort|interrupt|terminate)/i.test(String(url || ''));
+  }
+  function localStop() {
+    var at = Date.now();
+    if (localStop.at && at - localStop.at < 1500) return;   // 连点去抖
+    localStop.at = at;
+    rpc('/api/web/stop', { method: 'POST', body: {} }).catch(function () {});
   }
 
   // ---------- 和本机 GUI 通信 ----------
@@ -229,6 +244,10 @@
       var hit = method !== 'GET' && matchSend(url);
       var watch = hit || /\/api\//.test(url);
 
+      if (method !== 'GET' && mode() === 'bridge' && isStop(url) && url.indexOf('127.0.0.1') < 0) {
+        localStop();
+      }
+
       if (hit && rawBody && mode() === 'bridge') {
         var taken = takeover(rawFetch, this, arguments, rawBody);
         if (taken) return taken;
@@ -283,6 +302,9 @@
     var info = this.__dbg;
     if (info && /\/api\//.test(info.url)) {
       var hit = info.method !== 'GET' && matchSend(info.url);
+      if (info.method !== 'GET' && mode() === 'bridge' && isStop(info.url) && info.url.indexOf('127.0.0.1') < 0) {
+        localStop();
+      }
       capture('xhr', { url: info.url, method: info.method, send: hit, body: bodyText(body) });
       var self = this;
       this.addEventListener('load', function () {
@@ -321,7 +343,7 @@
     models: [],
     sessions: [],
     drawer: false,
-    collapsed: false,
+    collapsed: get(K.collapsed, '0') === '1',
     fresh: get(K.fresh, '0') === '1',
     busy: false,
     lastError: '',
@@ -456,15 +478,18 @@
       if (hiddenBox && hiddenBox !== box) hiddenBox.style.visibility = '';
       anchorBox = box;
     }
-    if (box && !S.collapsed && !S.offline && !S.needToken) {
+    if (box && !S.offline && !S.needToken) {
       var r = box.getBoundingClientRect();
       dock.style.left = Math.round(r.left) + 'px';
       dock.style.width = Math.round(r.width) + 'px';
       dock.style.bottom = Math.max(6, Math.round(window.innerHeight - r.bottom)) + 'px';
       // 官方输入框让位：我们的框完全盖住它，避免两个输入框叠着
-      if (box && box.style.visibility !== 'hidden') {
+      if (!S.collapsed && box && box.style.visibility !== 'hidden') {
         box.style.visibility = 'hidden';
         hiddenBox = box;
+      } else if (S.collapsed && hiddenBox) {
+        hiddenBox.style.visibility = '';
+        hiddenBox = null;
       }
     } else if (S.offline || S.needToken) {
       // 离线态缩到左下角，不挡住官方输入框
@@ -503,7 +528,6 @@
       '<div class="dbg-head">',
         '<span class="dbg-dot"></span>',
         '<span class="dbg-meta">连接中…</span>',
-        '<button class="dbg-mini" data-act="mode">探针</button>',
         '<button class="dbg-mini" data-act="min">—</button>',
       '</div>',
       '<div class="dbg-body">',
@@ -523,6 +547,7 @@
           '<option value="always_allow">全放行</option></select></span>',
         '<span class="dbg-chip"><button data-act="fresh">新会话</button></span>',
         '<span class="dbg-chip"><button data-act="drawer">更多</button></span>',
+        '<span class="dbg-chip"><button data-act="mode" title="点一下在「接管中」和「探针」之间切换">接管中</button></span>',
       '</div>',
       '<div class="dbg-auth" style="display:none;padding:8px 10px 10px">',
         '<div class="dbg-auth-text" style="font-size:12px;line-height:1.55;margin-bottom:8px"></div>',
@@ -620,12 +645,9 @@
       }
       if (act === 'min') {
         S.collapsed = !S.collapsed;
-        dock.classList.toggle('collapsed', S.collapsed);
-        dock.querySelector('.dbg-body').style.display = S.collapsed ? 'none' : 'flex';
-        dock.querySelector('.dbg-chips').style.display = S.collapsed ? 'none' : 'flex';
+        set(K.collapsed, S.collapsed ? '1' : '0');
         dock.querySelector('.dbg-drawer').classList.toggle('open', !S.collapsed && S.drawer);
-        dock.querySelector('[data-act="min"]').textContent = S.collapsed ? '＋' : '—';
-        dockGeometry();
+        paint();
         return;
       }
       if (act === 'mode') {
@@ -779,7 +801,9 @@
     var bodyBox = dock.querySelector('.dbg-body');
     var chipsBox = dock.querySelector('.dbg-chips');
     var drawerBox = dock.querySelector('.dbg-drawer');
-    var shrink = S.offline || S.needToken;
+    var shrink = S.offline || S.needToken || S.collapsed;   // 0.1.23：收起后别被 1.2 秒一次的 paint 弹回来
+    var minBtn = dock.querySelector('[data-act="min"]');
+    if (minBtn) minBtn.textContent = S.collapsed ? '＋' : '—';
     if (authBox) authBox.style.display = S.needToken ? 'block' : 'none';
     if (offBox) offBox.style.display = (S.offline && !S.needToken) ? 'block' : 'none';
     if (bodyBox) bodyBox.style.display = shrink ? 'none' : '';
