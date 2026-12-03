@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.34
+// @version      0.1.35
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.34';
+  var SCRIPT_VERSION = '0.1.35';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -252,10 +252,24 @@
     return hit ? String(hit.title || hit.id) : '';
   }
 
+  // 0.1.35：以前这里返回一个「立刻关闭的空流」。官方页面的发送逻辑看到流一开就断，
+  // 会当成这一轮没发出去，自己再发一遍——每重发一次我们就接一次，就变成
+  // 「同一段内容在会话里反复出现」。现在保持连接、持续发心跳注释，
+  // 让页面认为这一轮还在进行中，最长挂 10 分钟。
   function emptyStream() {
     var stream = null;
     try {
-      stream = new ReadableStream({ start: function (c) { c.close(); } });
+      stream = new ReadableStream({
+        start: function (c) {
+          var enc = new TextEncoder();
+          var live = setInterval(function () { c.enqueue(enc.encode(': bridge-alive\n\n')); }, 8000);
+          setTimeout(function () {
+            clearInterval(live);
+            try { c.close(); } catch (e) {}
+          }, 600000);
+          c.enqueue(enc.encode(': bridge\n\n'));
+        }
+      });
     } catch (e) {}
     return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }

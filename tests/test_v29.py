@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.34：接管失败绝不回退官方——同一句话不许在云端再跑一遍。"""
+"""0.1.35：接管失败绝不回退官方——同一句话不许在云端再跑一遍。"""
 import os
 import sys
 import unittest
@@ -17,8 +17,8 @@ class ScriptCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.34")
-        self.assertIn("// @version      0.1.34", self.js)
+        self.assertEqual(core.VERSION, "0.1.35")
+        self.assertIn("// @version      0.1.35", self.js)
 
     def test_no_fallback_inside_takeover(self) -> None:
         """takeover 里一次都不许把请求转回官方。"""

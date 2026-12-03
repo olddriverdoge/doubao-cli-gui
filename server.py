@@ -32,6 +32,8 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 
 _LAST_SEND = {"text": "", "cid": "", "inst": "", "at": 0.0}
+# 0.1.35：真正跑起来的那一句。同一句话在任务还没收尾时再来一次，直接丢掉。
+_LAST_ACCEPT = {"text": "", "cid": "", "at": 0.0}
 DUP_SEND_WINDOW = 6.0
 
 
@@ -246,6 +248,16 @@ class Handler(BaseHTTPRequestHandler):
         if dup is not None:
             return dup
         session = self.session
+        # 0.1.35：上一轮还在跑（页面自己重发、或两份脚本交替重试）时，
+        # 同一句话不再起第二个任务——否则会话里会出现两遍相同的内容。
+        if (text == _LAST_ACCEPT["text"] and time.time() - _LAST_ACCEPT["at"] <= 120.0
+                and session.status in ("running", "approval", "stalled")):
+            return {
+                "ok": False,
+                "duplicate": True,
+                "error": "这一轮还在跑，同一句话不重复发",
+                "hint": "页面可能因为没拿到流而自动重发了同一条；等这一轮收尾再发",
+            }
         # 0.1.26：僵尸状态直接清；真的卡在审批/长时间没动静就接管，真在跑就拒绝
         blocked = session.supersede_if_stuck(bool(payload.get("supersede")), bool(payload.get("force")))
         if blocked is not None:
@@ -297,6 +309,7 @@ class Handler(BaseHTTPRequestHandler):
         result = session.send(text, supersede=bool(payload.get("supersede")), force=bool(payload.get("force")))
         if not result.get("ok"):
             return result
+        _LAST_ACCEPT.update({"text": text, "cid": session.conversation_id, "at": time.time()})
         snap = session.bridge_state()
         return {
             "ok": True,

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.34：一份页面只跑一份脚本；同一句话被两份脚本各发一次时只放行一次。"""
+"""0.1.35：一份页面只跑一份脚本；同一句话被两份脚本各发一次时只放行一次。"""
 import os
 import sys
 import unittest
@@ -46,8 +46,8 @@ class ScriptCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.34")
-        self.assertIn("var SCRIPT_VERSION = '0.1.34';", self.js)
+        self.assertEqual(core.VERSION, "0.1.35")
+        self.assertIn("var SCRIPT_VERSION = '0.1.35';", self.js)
 
     def test_single_instance_guard(self) -> None:
         self.assertIn("if (window.__DBG_BRIDGE_VER__) {", self.js)
