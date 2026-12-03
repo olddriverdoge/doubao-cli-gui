@@ -857,6 +857,7 @@
           } else {
             parts.push('空闲');
           }
+          if (d.conversationId) parts.push('会话 ' + String(d.conversationId).slice(-6));
           if (d.runId) parts.push('run ' + String(d.runId).slice(-6));
         }
         meta.textContent = parts.join(' · ');
