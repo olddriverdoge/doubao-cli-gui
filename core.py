@@ -29,7 +29,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.40"
+VERSION = "0.1.41"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -1190,6 +1190,7 @@ class Session:
                     server_note = "服务端已标记停止"
             except Exception:
                 server_note = ""
+        was_busy = self.status in ("running", "approval", "stalled")
         if not self.runner.stop():
             if server_note:
                 self.status = "done"
@@ -1197,6 +1198,10 @@ class Session:
                 self._notice(server_note)
                 self.emit(self._status_event())
                 return {"ok": True}
+            if was_busy:
+                # 0.1.41：本地没有执行器（这一轮是别处发起的），服务端又没确认，
+                # 就别回 ok——状态留着，人还能再点一次停止。
+                return {"ok": False, "error": "服务端没确认停止，稍后再点一次"}
             return {"ok": False, "error": "没有正在运行的任务"}
         self.stalled = False
         threading.Thread(target=self._enforce_stop, daemon=True).start()
@@ -1213,7 +1218,31 @@ class Session:
         if self.runner.abandon():
             self.clear_stale()
 
-    def switch(self, conversation_id: str) -> dict:
+    def _adopt_cloud_run(self) -> dict:
+        """0.1.41：把云端正在跑的那一轮「接」到本地状态上。
+
+        进入一个会话时，这一轮可能是 App / 别的客户端发起的，本地根本不知道
+        runId。不知道就画不出「停止」，页面上只能干看着转圈。这里问一次
+        `sessions status <cid>`：云端说在跑，就把 runId 和 running 状态收下来，
+        让停止、续等都成立。
+        """
+        if self.status in ("running", "approval"):
+            return {}
+        payload = self._cloud_latest_run()
+        if not payload:
+            return {}
+        status = str(payload.get("status") or "")
+        run_id = str(payload.get("runId") or payload.get("run_id") or "")
+        if status in ("running", "pending", "queued", "approval") and run_id:
+            self.run_id = run_id
+            self.status = "approval" if status == "approval" else "running"
+            self.phase = "云端在跑"
+            self.stalled = False
+            self.emit(self._status_event())
+            return {"runId": run_id, "status": status, "adopted": True}
+        return {}
+
+    def switch(self, conversation_id: str, probe: bool = True) -> dict:
         conversation_id = (conversation_id or "").strip()
         if not re.fullmatch(r"\d{12,24}", conversation_id):
             return {"ok": False, "error": "会话 ID 应为 12–24 位数字"}
@@ -1231,8 +1260,9 @@ class Session:
         self._load_history()
         self._sync_history()
         self._cli_open(conversation_id)
+        adopted = self._adopt_cloud_run() if probe else {}
         self.emit({"type": "snapshot", "data": self.snapshot()})
-        return {"ok": True}
+        return {"ok": True, "adopted": adopted}
 
     def new_session(self) -> dict:
         if self.status in ("running", "approval"):

@@ -188,6 +188,19 @@ def main(argv: list) -> int:
         pos = argv.index("select")
         out({"model": argv[pos + 1] if pos + 1 < len(argv) else "", "changed": True})
         return 0
+    if "sessions" in argv and "status" in argv:
+        # 0.1.41：进入会话时用它判断「云端这一轮还在跑吗」
+        cid = ""
+        for item in positionals(argv):
+            if item.isdigit() and len(item) >= 12:
+                cid = item
+                break
+        state = os.environ.get("MOCK_CLOUD_STATUS", "idle")
+        payload = {"platform": "headless", "conversationId": cid, "status": state}
+        if state in ("running", "approval", "queued", "pending"):
+            payload["runId"] = os.environ.get("MOCK_CLOUD_RUN", "42900000000000001")
+        out(payload)
+        return 0
     if "status" in argv:
         active = logged_in()
         out({"loggedIn": active, "accountId": "1342919234290264" if active else ""})

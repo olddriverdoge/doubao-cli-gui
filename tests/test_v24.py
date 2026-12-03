@@ -53,8 +53,8 @@ class ScriptCase(unittest.TestCase):
             self.text = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.40")
-        self.assertIn("// @version      0.1.40", self.text)
+        self.assertEqual(core.VERSION, "0.1.41")
+        self.assertIn("// @version      0.1.41", self.text)
 
     def test_single_port(self) -> None:
         self.assertIn("var DEFAULT_BASES = ['http://127.0.0.1:8989'];", self.text)
@@ -77,7 +77,8 @@ class ScriptCase(unittest.TestCase):
         self.assertIn("function isStop(", self.text)
         self.assertIn("function localStop(", self.text)
         self.assertIn("u.indexOf('/api/web/') >= 0", self.text)
-        self.assertEqual(self.text.count("localStop();"), 2)
+        # 0.1.41：多了一个「■ 停止」按钮也调 localStop，所以是三处
+        self.assertEqual(self.text.count("localStop();"), 3)
 
     def test_collapse_not_reopened_by_paint(self) -> None:
         self.assertIn("S.offline || S.needToken || S.collapsed", self.text)

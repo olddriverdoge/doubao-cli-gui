@@ -446,7 +446,9 @@ class Handler(BaseHTTPRequestHandler):
                 "conversationId": cid,
             }
         if cid and cid != session.conversation_id:
-            switched = session.switch(cid)
+            # 0.1.41：这里不探测云端。探测会把「有任务在跑」写进本地状态，
+            # 接下来这条就发不出去了；接管发送自己会用 supersede 处理上一轮。
+            switched = session.switch(cid, probe=False)
             if not switched.get("ok"):
                 return switched
             # 0.1.27：页面说在 A 会话，本地就必须真的是 A，差一个字符都不发
@@ -624,6 +626,21 @@ class Handler(BaseHTTPRequestHandler):
             self._json(self._web_capture(payload))
             return
         if not self._bridge_guard():
+            return
+        if path == "/api/web/attach":
+            cid = str(payload.get("conversationId") or "").strip()
+            if not cid:
+                self._json({"ok": False, "error": "缺 conversationId"}, 400)
+                return
+            if cid == self.session.conversation_id:
+                adopted = self.session._adopt_cloud_run()
+                result = {"ok": True, "adopted": adopted}
+            else:
+                result = self.session.switch(cid, probe=True)
+            data = self.session.bridge_state()
+            data["siblings"] = _siblings_now()
+            self._json({"ok": bool(result.get("ok")), "adopted": result.get("adopted") or {},
+                        "error": result.get("error"), "data": data})
             return
         if path == "/api/web/send":
             result = self._web_send(payload)

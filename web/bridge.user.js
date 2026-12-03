@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.40
+// @version      0.1.41
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.40';
+  var SCRIPT_VERSION = '0.1.41';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -757,7 +757,8 @@
         '<span class="dbg-chip"><span class="lab">审批</span><select data-k="permission">',
           '<option value="ask_risky">风险时问</option><option value="ask_always">每次都问</option>',
           '<option value="always_allow">全放行</option></select></span>',
-        '<span class="dbg-chip"><button data-act="fresh">新会话</button></span>',
+        '<span class="dbg-chip"><button data-act="fresh">新建</button></span>',
+        '<span class="dbg-chip" data-stop-chip style="display:none"><button data-act="stop">■ 停止</button></span>',
         '<span class="dbg-chip"><button data-act="drawer">更多</button></span>',
         '<span class="dbg-chip"><button data-act="mode" title="点一下在「接管中」和「探针」之间切换">接管中</button></span>',
       '</div>',
@@ -886,6 +887,11 @@
         S.fresh = !S.fresh;
         set(K.fresh, S.fresh ? '1' : '0');
         paint();
+        return;
+      }
+      if (act === 'stop') {
+        localStop();
+        toast('已发停止请求，等云端确认');
         return;
       }
       if (act === 'rescan') {
@@ -1050,6 +1056,40 @@
     dockGeometry();
   }
 
+  // 0.1.41：进哪个会话，本地就接哪个会话。
+  // 以前只有手动点下拉才会 switch，地址栏进了 A、本地还停在 B，
+  // 于是 A 在云端正跑着，浮条却显示空闲，连「停止」都点不出来。
+  var attachState = { cid: '', at: 0, busy: false };
+
+  function attach(cid) {
+    cid = String(cid || '');
+    if (!cid || attachState.busy) return;
+    if (attachState.cid === cid && (Date.now() - attachState.at) < 5000) return;
+    attachState.busy = true;
+    attachState.cid = cid;
+    attachState.at = Date.now();
+    rpc('/api/web/attach', { method: 'POST', body: { conversationId: cid } }).then(function (r) {
+      attachState.busy = false;
+      if (r && r.ok) {
+        if (r.data) { S.data = r.data; S.config = r.data; }
+        S.attachError = '';
+        if (r.adopted && r.adopted.runId) {
+          toast('已接入 ' + cid.slice(-6) + '：云端这一轮在跑，可点「■ 停止」');
+        } else {
+          toast('已接入会话 ' + cid.slice(-6));
+        }
+        paint();
+        return;
+      }
+      S.attachError = (r && (r.error || r.hint)) || '接入失败';
+      paint();
+    }).catch(function (e) {
+      attachState.busy = false;
+      S.attachError = '接入失败：' + String((e && e.message) || e).slice(0, 50);
+      paint();
+    });
+  }
+
   function switchSession(cid) {
     if (!cid) return;
     rpc('/api/web/switch', { method: 'POST', body: { conversationId: cid } }).then(function (r) {
@@ -1186,7 +1226,7 @@
           if (cur && String(s.id) === String(cur)) return;
           cidSel.appendChild(opt(s.id, cidLabel(s.id), want));
         });
-        cidSel.appendChild(opt('__new__', '＋ 新会话', '__new__'));
+        cidSel.appendChild(opt('__new__', '＋ 新建', '__new__'));
       }
       var src = cidSource();
       cidSel.title = !cur
@@ -1224,12 +1264,16 @@
       }
     }
 
-    // 新会话 chip 高亮
+    // 0.1.41：只要这一轮在跑（不管是谁发起的），停止就得一直摆在明面上
+    var stopChip = dock.querySelector('[data-stop-chip]');
+    if (stopChip) stopChip.style.display = (d && (d.status === 'running' || d.status === 'approval')) ? '' : 'none';
+
+    // 新建 chip 高亮
     var freshChip = dock.querySelector('[data-act="fresh"]');
     if (freshChip) {
       var wrap = freshChip.parentElement;
       wrap.className = 'dbg-chip' + (S.fresh ? ' fresh' : '');
-      freshChip.textContent = S.fresh ? '新会话 ✓' : '新会话';
+      freshChip.textContent = S.fresh ? '新建 ✓' : '新建';
     }
 
     // 发送 / 停止
@@ -1309,6 +1353,26 @@
         warn.style.background = '';
         warn.style.color = '';
         warn.innerHTML = '云端还在跑、本地已退出，页面会一直转圈。点这续等：<button data-act="resume" style="margin-left:6px;border:0;border-radius:8px;padding:3px 8px;background:#bf8700;color:#fff;font-size:12px;cursor:pointer">续等</button>';
+      } else if (d && (d.status === 'running' || d.status === 'approval')) {
+        warn.style.display = 'block';
+        warn.style.background = 'rgba(56,139,253,.16)';
+        warn.style.color = '#9ecbff';
+        warn.textContent = '';
+        var runTip = document.createElement('span');
+        runTip.textContent = '本会话正在执行（' + String(d.phase || d.status)
+          + (d.runId ? ' · run ' + String(d.runId).slice(-6) : '')
+          + '）。要中止就点：';
+        var stopBtn = document.createElement('button');
+        stopBtn.setAttribute('data-act', 'stop');
+        stopBtn.textContent = '■ 停止';
+        stopBtn.style.cssText = 'margin-left:6px;border:0;border-radius:8px;padding:3px 10px;background:#d1242f;color:#fff;font-size:12px;cursor:pointer';
+        warn.appendChild(runTip);
+        warn.appendChild(stopBtn);
+      } else if (S.attachError) {
+        warn.style.display = 'block';
+        warn.style.background = '';
+        warn.style.color = '';
+        warn.textContent = S.attachError;
       } else if (!currentCid()) {
         // 0.1.39：认不出会话必须显眼提示，别让人以为是「新会话」照发
         warn.style.display = 'block';
@@ -1373,6 +1437,23 @@
     rpc('/api/web/state').then(function (res) {
       S.data = (res && res.data) || null;
       if (S.data) { S.config = S.data; }
+      // 0.1.41：页面会话 ≠ 本地会话时自动接入；本机正在跑别的会话就只提示，不抢
+      var urlCid = cidFromUrl();
+      if (urlCid && S.data) {
+        var st = String(S.data.status || '');
+        var localCid = String(S.data.conversationId || '');
+        if (localCid !== String(urlCid)) {
+          if (st === 'running' || st === 'approval') {
+            S.attachError = '本机正在跑会话 ' + (localCid ? localCid.slice(-6) : '（新）')
+              + '，要切到这个会话，先点「■ 停止」';
+          } else {
+            S.attachError = '';
+            attach(urlCid);
+          }
+        } else if (!S.attachError) {
+          attachState.cid = String(urlCid);
+        }
+      }
       if (!S.sessions.length) loadSessions();
       if (S.needToken || S.tokenWrong) { S.needToken = false; S.tokenWrong = false; }
       if (S.offline) {

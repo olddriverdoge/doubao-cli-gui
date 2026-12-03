@@ -79,8 +79,8 @@ class ScriptCase(unittest.TestCase):
             self.text = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.40")
-        self.assertIn("// @version      0.1.40", self.text)
+        self.assertEqual(core.VERSION, "0.1.41")
+        self.assertIn("// @version      0.1.41", self.text)
 
     def test_cid_falls_back_to_url(self) -> None:
         """页面地址里有 /chat/<id> 就必须用它，不能当成新会话。"""
@@ -94,7 +94,7 @@ class ScriptCase(unittest.TestCase):
         self.assertIn('conversation_?[iI]d', self.text)
 
     def test_jump_back_to_same_cid(self) -> None:
-        # 0.1.40：不再自动整页跳，改记下目标会话并给按钮
+        # 0.1.41：不再自动整页跳，改记下目标会话并给按钮
         self.assertIn("offerJump(r.conversationId || cid)", self.text)
         self.assertIn("function offerJump(", self.text)
 
