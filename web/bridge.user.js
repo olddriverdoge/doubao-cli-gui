@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.29
+// @version      0.1.30
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -13,6 +13,14 @@
 
 (function () {
   'use strict';
+
+  // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
+  // 再也不用猜是「没同步」还是「代码没生效」。
+  var SCRIPT_VERSION = '0.1.30';
+  try {
+    window.__DBG_BRIDGE_VER__ = SCRIPT_VERSION;
+    window.__DBG_BRIDGE_AT__ = Date.now();
+  } catch (e) {}
 
   // 0.1.19：地址可覆盖（localStorage.dbg.bridge.base），默认仍是 8765
   // 0.1.20：后端修了运行中状态卡「待审批」，脚本本身行为不变
@@ -592,6 +600,12 @@
 
   function build() {
     if (dock || !document.body) return dock;
+    // 0.1.30：重复注入（书签按了两次、油猴和书签同时装）时，先拆掉上一份的界面，
+    // 免得新旧两个浮条叠在一起，看着像「新代码没生效」。
+    var old = document.getElementById(DOCK_ID);
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    var oldStyle = document.getElementById('dbg-dock-style');
+    if (oldStyle && oldStyle.parentNode) oldStyle.parentNode.removeChild(oldStyle);
     injectStyle();
 
     dock = el('div', { id: DOCK_ID, class: isDark() ? 'dark' : 'light' });
@@ -599,6 +613,7 @@
       '<div class="dbg-head">',
         '<span class="dbg-dot"></span>',
         '<span class="dbg-meta">连接中…</span>',
+        '<span class="dbg-ver" style="font-size:10px;opacity:.4;flex:0 0 auto">js ' + SCRIPT_VERSION + '</span>',
         '<button class="dbg-mini" data-act="min">—</button>',
       '</div>',
       '<div class="dbg-body">',
@@ -1196,6 +1211,8 @@
     if (!document.body) { setTimeout(boot, 300); return; }
     build();
     paint();
+    toast('桥接脚本 ' + SCRIPT_VERSION + ' 已注入');
+    try { console.info('[doubao-bridge] version ' + SCRIPT_VERSION); } catch (e) {}
     poll();
     if (!timer) timer = setInterval(poll, 1200);
     window.addEventListener('resize', function () { setTimeout(dockGeometry, 60); });

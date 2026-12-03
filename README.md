@@ -227,6 +227,26 @@ python -m venv .venv
 
 官方那个停止按钮只把云端那一轮标记停掉，注入端以前没管它，本地 CLI 会照旧跑完。0.1.24 起命中停止类请求（`stop`/`cancel`/`abort`/`interrupt`，且不是发往本机接口的）时会顺手调一次 `/api/web/stop`，2 秒内去抖，两边一起停。浮动条自己的停止按钮走的是同一条接口：先 `sessions stop --run` 让服务端标记，再收掉本地进程。
 
+**更新了代码，前端浮条却没变化？**
+
+先分清是哪一层没换：
+
+```bash
+curl -s http://127.0.0.1:8989/api/web/ping
+# {"version":"0.1.30","script":"0.1.30", ...}
+```
+
+- `version` 是 Python 服务端版本，`script` 是它**当前会发出去的** `bridge.user.js` 版本。
+- 两个都旧 → 服务端没更新/没重启：`git pull && doubao-gui stop && doubao-gui start`。
+- `version` 新、`script` 旧 → 仓库里的 js 没跟上（很少见，检查 `web/bridge.user.js` 的首行 `@version`）。
+
+页面这一侧：
+
+- 浮条右上角有 `js 0.1.30` 小字，注入成功时还会弹一次「桥接脚本 0.1.30 已注入」。
+- 控制台可查 `window.__DBG_BRIDGE_VER__`、`window.__DBG_BRIDGE_AT__`。
+- **书签方式**：刷新页面后重按一次书签（旧实例不会自己消失，0.1.30 起新实例会先拆掉旧浮条）。
+- **Tampermonkey 方式**：必须重新打开 `http://127.0.0.1:8989/api/web/userscript?t=<token>` 覆盖安装一次，装好的脚本不会自己拉新版本。
+
 **失败不再回退官方（0.1.29）**
 
 以前接管失败会 `rawFetch.apply` 把请求原样再发给官方，等于同一条消息在云端又跑一遍：会话、计费、历史都可能是双份，而且用户以为走的是本地。0.1.29 起**一次都不回退**：

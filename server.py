@@ -30,6 +30,18 @@ import login_qr
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
+
+def _script_version() -> str:
+    """从 bridge.user.js 里抠 SCRIPT_VERSION，ping 时一并返回。"""
+    try:
+        with open(os.path.join(WEB_DIR, "bridge.user.js"), "r", encoding="utf-8") as handle:
+            for line in handle:
+                if "SCRIPT_VERSION" in line and "=" in line and "'" in line:
+                    return line.split("'")[1]
+    except OSError:
+        pass
+    return ""
+
 # 0.1.18：注入端心跳。网页脚本每次轮询 /api/web/state 都盖一个时间戳，
 # GUI 侧据此显示「官方页面：已连接 · N 秒前」，不用再去页面按 F12。
 WEB_SEEN = {"at": 0.0, "hits": 0, "url": "", "ua": ""}
@@ -441,6 +453,8 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": True,
                 "bridge": True,
                 "version": core.VERSION,
+                # 0.1.30：脚本自己的版本，用来判断「前端没变化」是没同步还是没生效
+                "script": _script_version(),
                 "tokenRequired": bool(self._bridge_token()),
                 "capture": True,
             })
