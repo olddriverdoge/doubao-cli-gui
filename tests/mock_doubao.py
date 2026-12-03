@@ -199,6 +199,9 @@ def main(argv: list) -> int:
         payload = {"platform": "headless", "conversationId": cid, "status": state}
         if state in ("running", "approval", "queued", "pending"):
             payload["runId"] = os.environ.get("MOCK_CLOUD_RUN", "42900000000000001")
+        elif state in ("completed", "done", "success"):
+            payload["runId"] = os.environ.get("MOCK_CLOUD_RUN", "42900000000000001")
+            payload["reply"] = {"text": "云端跑完了（mock）。"}
         out(payload)
         return 0
     if "status" in argv:

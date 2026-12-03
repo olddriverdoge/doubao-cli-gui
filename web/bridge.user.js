@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.43
+// @version      0.1.44
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.43';
+  var SCRIPT_VERSION = '0.1.44';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -1111,7 +1111,7 @@
   function attach(cid) {
     cid = String(cid || '');
     if (!cid || attachState.busy) return;
-    if (attachState.cid === cid && (Date.now() - attachState.at) < 5000) return;
+    if (attachState.cid === cid && (Date.now() - attachState.at) < 2000) return;
     attachState.busy = true;
     attachState.cid = cid;
     attachState.at = Date.now();
@@ -1135,6 +1135,35 @@
       S.attachError = '接入失败：' + String((e && e.message) || e).slice(0, 50);
       paint();
     });
+  }
+
+  // 0.1.44：地址一变就立刻接入，别等下一次轮询（以前最慢要等 1.2s+5s 节流）
+  function maybeAttach() {
+    var urlCid = cidFromUrl();
+    if (!urlCid || !S.data) return;
+    var st = String(S.data.status || '');
+    var localCid = String(S.data.conversationId || '');
+    if (localCid === String(urlCid)) {
+      if (!S.attachError) attachState.cid = String(urlCid);
+      return;
+    }
+    if (st === 'running' || st === 'approval') {
+      if (!String(S.data.runId || '') || st === 'approval') {
+        S.attachError = '本机正在跑会话 ' + (localCid ? localCid.slice(-6) : '（新）')
+          + '，要切到这个会话，先点「■ 停止」';
+      }
+      paint();
+      return;
+    }
+    S.attachError = '';
+    attach(urlCid);
+  }
+
+  function onLocationChanged() {
+    // 会话号变了：先让下拉/标签立刻重算，再去接入
+    cidSelReset();
+    paint();
+    setTimeout(maybeAttach, 60);
   }
 
   function switchSession(cid) {
@@ -1501,22 +1530,7 @@
       S.data = (res && res.data) || null;
       if (S.data) { S.config = S.data; }
       // 0.1.41：页面会话 ≠ 本地会话时自动接入；本机正在跑别的会话就只提示，不抢
-      var urlCid = cidFromUrl();
-      if (urlCid && S.data) {
-        var st = String(S.data.status || '');
-        var localCid = String(S.data.conversationId || '');
-        if (localCid !== String(urlCid)) {
-          if (st === 'running' || st === 'approval') {
-            S.attachError = '本机正在跑会话 ' + (localCid ? localCid.slice(-6) : '（新）')
-              + '，要切到这个会话，先点「■ 停止」';
-          } else {
-            S.attachError = '';
-            attach(urlCid);
-          }
-        } else if (!S.attachError) {
-          attachState.cid = String(urlCid);
-        }
-      }
+      maybeAttach();
       if (!S.sessions.length) loadSessions();
       if (S.needToken || S.tokenWrong) { S.needToken = false; S.tokenWrong = false; }
       if (S.offline) {
@@ -1548,6 +1562,24 @@
       if (slowTick % 40 === 0) S.models = [];
     });
   }
+
+  // 0.1.44：豆包是 SPA，点会话列表不刷新页面，只改 history。
+  // 不挂这几个钩子，浮条就得等轮询才知道换了会话——用户会觉得「反应慢」。
+  (function hookHistory() {
+    try {
+      ['pushState', 'replaceState'].forEach(function (name) {
+        var orig = history[name];
+        if (typeof orig !== 'function') return;
+        history[name] = function () {
+          var out = orig.apply(this, arguments);
+          setTimeout(onLocationChanged, 30);
+          return out;
+        };
+      });
+      window.addEventListener('popstate', onLocationChanged);
+      window.addEventListener('hashchange', onLocationChanged);
+    } catch (e) {}
+  })();
 
   function boot() {
     if (!document.body) { setTimeout(boot, 300); return; }

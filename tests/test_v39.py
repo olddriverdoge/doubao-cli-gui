@@ -10,8 +10,8 @@ JS = open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
 
 class SessionLabelCase(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertIn("var SCRIPT_VERSION = '0.1.43';", JS)
-        self.assertIn("// @version      0.1.43", JS)
+        self.assertIn("var SCRIPT_VERSION = '0.1.44';", JS)
+        self.assertIn("// @version      0.1.44", JS)
 
     def test_generic_title_guard(self) -> None:
         # CLI 给新会话的默认标题就是「新会话」，不能直接当会话名显示
@@ -28,7 +28,7 @@ class SessionLabelCase(unittest.TestCase):
 
     def test_unrecognized_says_pick(self) -> None:
         self.assertIn("未识别 · 请选择会话", JS)
-        # 0.1.43 文案改短：仍然要提示，只是不再写「页面会话」
+        # 0.1.44 文案改短：仍然要提示，只是不再写「页面会话」
         self.assertIn("没认出当前会话 ID", JS)
 
     def test_rescan_button(self) -> None:

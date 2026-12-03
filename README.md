@@ -412,6 +412,16 @@ termux-reload-settings
 
 ---
 
+**切会话更快、跑完会自己回空闲（0.1.44）**
+
+两个毛病，两个补法：
+
+- **反应慢**：豆包是 SPA，点会话列表只改 `history`，不刷新页面。以前浮条只能等下一次轮询（1.2 秒）再看节流（5 秒）才去接入。现在挂了 `pushState/replaceState/popstate/hashchange`，地址一变 30ms 后立刻重算会话并 `attach`，节流降到 2 秒。
+- **跑完不回空闲**：0.1.41 之后「云端在跑」是接过来的，本地根本没有执行器，所以没有任何进程会回调「结束了」。现在 `_ticker` 每 3 秒问一次 `sessions status <cid> --run <rid>`：completed → `done/已完成` 并把回答写进历史，stopped → `done/已中止`。
+- `/api/web/state` 多一个 `cloudOnly` 字段，能区分「本地在跑」和「只是盯着云端」。
+
+修这条要看的是状态而不是截图：`curl -s http://127.0.0.1:8989/api/web/state -H "X-Doubao-Bridge: <token>"`，跑完应该看到 `status=done`、`phase=已完成`、`cloudOnly=false`。
+
 **只认用户点发送：手势 + 一次性令牌（0.1.43）**
 
 要让「后台静默提交」彻底不可能，靠的不是判断来源，而是把发送拆成两步，第二步必须有真人动作：

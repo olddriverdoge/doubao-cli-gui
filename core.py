@@ -29,7 +29,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.43"
+VERSION = "0.1.44"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -859,6 +859,10 @@ class Session:
         self.auto_backup: Optional[list] = None
         self.pending: Optional[dict] = None
         self.stalled = False
+        # 0.1.44：这一轮是「接」过来的（云端在跑、本地没有执行器）。
+        # 这种状态没有本地进程回调，必须自己盯云端，否则永远停在 running。
+        self.cloud_only = False
+        self._cloud_watch_at = 0.0
         self.auto_resume = 0
         self.last_activity = time.time()   # 0.1.26：判断上一轮是不是真的还在动
         self.trace: Optional[dict] = None
@@ -965,6 +969,66 @@ class Session:
         except Exception:
             return {}
 
+    def _cloud_status(self, run_id: str = "") -> dict:
+        """问云端这一轮现在什么状态（running / completed / failed / stopped）。"""
+        if not self.conversation_id:
+            return {}
+        argv = self.runner._bin_argv("headless", "sessions", "status", self.conversation_id)
+        if run_id:
+            argv += ["--run", str(run_id)]
+        if self.config.get("profile"):
+            argv += ["--profile", str(self.config["profile"])]
+        argv += ["--json"]
+        try:
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=8)
+        except Exception:
+            return {}
+        if result.returncode != 0:
+            return {}
+        try:
+            return json.loads(result.stdout) or {}
+        except Exception:
+            return {}
+
+    def _watch_cloud_only(self) -> None:
+        """0.1.44：接着跑的那一轮结束了要自己发现。
+
+        以前只有本地进程退出才会翻状态；接管过来的 run 没有本地进程，
+        云端早就 completed 了，浮条还一直「running」。
+        """
+        if not self.cloud_only:
+            return
+        if self.status not in ("running", "approval"):
+            self.cloud_only = False
+            return
+        now = time.time()
+        if now - self._cloud_watch_at < 3.0:
+            return
+        self._cloud_watch_at = now
+        payload = self._cloud_status(self.run_id)
+        if not payload:
+            return
+        state = str(payload.get("status") or "")
+        if state in ("running", "pending", "queued", "approval"):
+            return
+        if state in ("completed", "done", "success"):
+            reply = Runner._reply_text(payload)
+            if reply:
+                self._add_message("assistant", reply)
+            self.status = "done"
+            self.phase = "已完成"
+        elif state in ("stopped", "cancelled", "canceled"):
+            self.status = "done"
+            self.phase = "已中止"
+        else:
+            self.status = "done"
+            self.phase = "失败" if state else "已完成"
+        self.cloud_only = False
+        self.stalled = False
+        self.started_at = 0.0
+        self._notice("云端这一轮已结束：" + self.phase)
+        self.emit(self._status_event())
+
     def _cloud_settle(self) -> str:
         """问云端这一轮到底结束了没有。
 
@@ -1000,6 +1064,7 @@ class Session:
             "conversationId": self.conversation_id,
             "runId": self.run_id,
             "stalled": self.stalled,
+            "cloudOnly": bool(getattr(self, "cloud_only", False)),
             "approval": self.approval,
             "pending": self.pending,
             "canSend": self.status not in ("running", "approval"),
@@ -1190,6 +1255,7 @@ class Session:
                     server_note = "服务端已标记停止"
             except Exception:
                 server_note = ""
+        self.cloud_only = False
         was_busy = self.status in ("running", "approval", "stalled")
         if not self.runner.stop():
             if server_note:
@@ -1238,6 +1304,9 @@ class Session:
             self.status = "approval" if status == "approval" else "running"
             self.phase = "云端在跑"
             self.stalled = False
+            self.cloud_only = True
+            self._cloud_watch_at = 0.0
+            self.started_at = self.started_at or time.time()
             self.emit(self._status_event())
             return {"runId": run_id, "status": status, "adopted": True}
         return {}
@@ -1250,6 +1319,7 @@ class Session:
             return {"ok": False, "error": "有任务在跑，先中止"}
         self.conversation_id = conversation_id
         self.run_id = ""
+        self.cloud_only = False
         self.status = "idle"
         self.phase = "空闲"
         self.approval = None
@@ -1269,6 +1339,7 @@ class Session:
         return {"ok": True, "adopted": adopted}
 
     def new_session(self) -> dict:
+        self.cloud_only = False
         if self.status in ("running", "approval"):
             return {"ok": False, "error": "有任务在跑，先中止"}
         self.conversation_id = ""
@@ -1503,6 +1574,10 @@ class Session:
             time.sleep(1)
             if self.started_at:
                 self.emit({"type": "tick", "data": {"elapsed": int(time.time() - self.started_at)}})
+            try:
+                self._watch_cloud_only()
+            except Exception:
+                pass
 
     def _cli_open(self, conversation_id: str) -> None:
         """让 CLI 的“当前会话”也跟着切，否则 CLI 侧和 GUI 侧会各说各话。"""
