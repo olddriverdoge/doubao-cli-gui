@@ -138,6 +138,20 @@ Available models: 自动, 豆包 2.1 Lite, …, DeepSeek V4.1 Flash, …
 
 服务端另有两道闸：`person-` 开头的值、以及名单非空但不在名单里的名字，都不会变成 `--model`；被忽略的那次回执带 `modelIgnored`，浮条会提示“已忽略”。
 
+## 「更多」点不开、模型名被截断（0.1.50）
+
+两个都是前端 bug：
+
+- **「更多」点了没反应**：`paint()` 里有 `if (drawerBox && shrink) drawerBox.style.display = 'none';`。只要遇上过一次离线/缺 token/收起，行内样式就被写成 `none`，之后恢复在线也没人清回来——类名 `.open` 加上了，但被行内样式压着，工作区、项目路径那些配置自然就"消失"了。现在 `shrink` 解除时会把行内 `display` 复位成 `''`，并同步 `open` 类。
+- **模型名截断**：以前是 `String(m.name).slice(0, 12)`，原生 `<select>` 又没法滚动。现在改成自定义下拉：收起态按实际 `scrollWidth` 判断溢出，超了加 `.marquee` 用 `--roll` 走马灯；展开后整行换行显示全名。首帧宽度为 0 量不出来，所以 `dockGeometry()` 之后会再量一次。
+
+怎么自己验（不需要截图）：
+
+```bash
+python3 tests/dom_check.py     # 真 Chromium 里点「更多」、看抽屉/项目框可见、模型名 marquee
+python3 tests/run_tests.py     # 290 tests
+```
+
 ## 模型清单为什么「时有时无」（0.1.49）
 
 先给结论：**主要是前端自己的两个 bug，不是接口坏**。
@@ -314,7 +328,7 @@ python3 tests/run_tests.py     # 唯一推荐跑法（临时 XDG 沙箱，不碰
 
 ```bash
 curl -s http://127.0.0.1:8989/api/web/ping
-# {"version":"0.1.49","script":"0.1.49", ...}
+# {"version":"0.1.50","script":"0.1.50", ...}
 ```
 
 `version` 是服务端，`script` 是它当前会下发的 `bridge.user.js`。两个都旧 → 没重启；`version` 新 `script` 旧 → 仓库里 js 没跟上。页面侧看浮条右上角 `js x.y.z`，或控制台 `window.__DBG_BRIDGE_VER__`。Tampermonkey 装的脚本不会自己更新，必须重新打开 `/api/web/userscript?t=<token>` 覆盖安装。

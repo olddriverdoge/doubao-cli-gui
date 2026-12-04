@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""真浏览器里过一遍浮条：不截图，只看 DOM 结果。
+
+    python3 tests/dom_check.py
+
+检查项：注入成功、模型按钮显示全名（超长会加 .marquee）、点「更多」抽屉真的可见
+（0.1.50 的 bug 就是类名加了但行内 display:none 压着）、点模型格能展开清单。
+没有 playwright/chromium 时打印 SKIP 并退出 0。
+"""
+import json
+import os
+import pathlib
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+STATE = {
+    "ok": True,
+    "data": {
+        "status": "idle", "phase": "空闲", "conversationId": "38456728798990594",
+        "runId": "", "canSend": True, "canResume": False, "canStop": False,
+        "workspace": "/tmp", "mode": "work", "permission": "ask_risky",
+        "model": "DeepSeek V4.1 Flash 超长名字测试用版本号",
+        "version": None, "messageCount": 3, "logs": [], "reasoning": "", "timeout": 600,
+    },
+}
+
+
+def route_handler(route):
+    url = route.request.url
+    if "/api/web/state" in url:
+        body = STATE
+    elif "/api/web/models" in url:
+        body = {"ok": True, "models": [
+            {"id": "1", "name": "自动"},
+            {"id": "2", "name": "DeepSeek V4.1 Flash 超长名字测试用版本号"},
+            {"id": "3", "name": "豆包 2.1 Pro"},
+        ], "modelsLast": {"ok": True, "source": "cli"}}
+    elif "/api/web/ping" in url:
+        body = {"ok": True, "version": "x", "script": "x"}
+    else:
+        body = {"ok": True}
+    route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+
+def main() -> int:
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        print("SKIP: 没有 playwright")
+        return 0
+    exe = os.environ.get("CHROMIUM_BIN") or ""
+    for candidate in (exe, "/usr/local/bin/chromium", "/usr/bin/chromium", "/usr/bin/google-chrome"):
+        if candidate and os.path.exists(candidate):
+            exe = candidate
+            break
+    if not exe:
+        print("SKIP: 没有 chromium")
+        return 0
+    js = (ROOT / "web" / "bridge.user.js").read_text(encoding="utf-8")
+    failures = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=exe, args=["--no-sandbox"])
+        page = browser.new_page(viewport={"width": 900, "height": 700})
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.route("**/api/web/**", route_handler)
+        page.set_content(
+            '<html><body style="margin:0"><div id="c" style="position:fixed;bottom:10px;'
+            'left:20px;right:20px;height:80px"><textarea placeholder="发消息"></textarea></div></body></html>'
+        )
+        page.add_script_tag(content=js)
+        page.wait_for_timeout(1600)
+        if page.locator("#dbg-dock").count() != 1:
+            failures.append("浮条没注入")
+        if "marquee" not in (page.locator(".dbg-model-btn").first.get_attribute("class") or ""):
+            failures.append("超长模型名没有走马灯")
+        page.get_by_text("更多", exact=True).click()
+        page.wait_for_timeout(300)
+        if not page.locator(".dbg-drawer").is_visible():
+            failures.append("点「更多」抽屉不可见（0.1.50 的回归点）")
+        if not page.locator('input[data-k="project"]').is_visible():
+            failures.append("抽屉里的「项目」输入框不可见")
+        page.locator(".dbg-model-btn").first.click()
+        page.wait_for_timeout(200)
+        if not page.locator(".dbg-model-list").is_visible():
+            failures.append("模型清单展不开")
+        if errors:
+            failures.append("页面报错：" + "; ".join(errors[:3]))
+        browser.close()
+    if failures:
+        print("FAIL")
+        for item in failures:
+            print(" -", item)
+        return 1
+    print("OK: 抽屉可开、配置可见、模型名走马灯、清单可展开")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

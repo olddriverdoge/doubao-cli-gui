@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.49
+// @version      0.1.50
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.49';
+  var SCRIPT_VERSION = '0.1.50';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -865,6 +865,10 @@
 
   function dockGeometry() {
     if (!dock) return;
+    // 首帧布局前按钮宽度是 0，量不出要不要滚动，所以位置算完再补一次
+    setTimeout(function () {
+      try { paintModelPicker((S.config || {}).model || ''); } catch (e) {}
+    }, 0);
     // 0.1.47：用户把浮条拖走过，就别再抢位置——并且把官方输入框还原出来，
     // 否则「框被拖走了，原来的输入框又是隐藏的」，人就没地方打字了。
     if (S.pos) {
@@ -1436,7 +1440,12 @@
     if (offBox) offBox.style.display = (S.offline && !S.needToken) ? 'block' : 'none';
     if (bodyBox) bodyBox.style.display = shrink ? 'none' : '';
     if (chipsBox) chipsBox.style.display = shrink ? 'none' : '';
-    if (drawerBox && shrink) drawerBox.style.display = 'none';
+    if (drawerBox) {
+      // 0.1.50：这行以前只有 `if (shrink)` 置 none，恢复在线后没人把行内样式清回来，
+      // 结果「更多」点了没反应——类名加上了，但行内 display:none 压着。
+      drawerBox.style.display = shrink ? 'none' : '';
+      drawerBox.classList.toggle('open', !shrink && !!S.drawer);
+    }
     if (authBox && S.needToken) {
       var authText = authBox.querySelector('.dbg-auth-text');
       if (authText) {
