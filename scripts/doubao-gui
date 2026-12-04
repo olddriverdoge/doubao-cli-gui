@@ -169,10 +169,13 @@ bridge() {
     echo "还没有 token：先 doubao-gui start，再执行一次"
     return 1
   fi
+  BOOKMARK="javascript:(function(){if(window.__DBG_BRIDGE_VER__)return;var t='$TOKEN';var s=document.createElement('script');s.src='$URL/api/web/bridge.js?t='+encodeURIComponent(t)+'&_='+Date.now();s.onerror=function(){alert('没加载上：确认 $PORT 有服务、token 对')};document.documentElement.appendChild(s)})()"
   echo "token   $TOKEN"
+  echo "书签页  $URL/api/web/bookmark?t=$TOKEN"
+  echo "        打开上面这页，把「拖我到书签栏」拖进书签栏，以后点一下就行（token 已内嵌）"
+  echo "书签源码 $BOOKMARK"
   echo "脚本    $URL/api/web/userscript?t=$TOKEN"
   echo "仅桥接  $BRIDGE_URL/api/web/userscript?t=$TOKEN   # doubao-gui serve"
-  echo "用法    浏览器打开上面的地址装脚本；浮动条里点「填 token」粘进去"
 }
 
 case "${1:-start}" in

@@ -660,6 +660,46 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _web_bookmarklet(self, token: str) -> str:
+        """0.1.45：一个书签搞定——token 直接内嵌，不用每次手填。
+
+        以前的书签每次都要 prompt 粘 token，手写还会把引号写坏。这里给出
+        一条已经带 token 的 javascript: 链接，拖到书签栏就完事。
+        """
+        port = str(int(self.server.server_address[1]))
+        base = "http://127.0.0.1:" + port
+        code = (
+            "javascript:(function(){"
+            "if(window.__DBG_BRIDGE_VER__)return;"
+            "var t='" + token + "';"
+            "var s=document.createElement('script');"
+            "s.src='" + base + "/api/web/bridge.js?t='+encodeURIComponent(t)+'&_='+Date.now();"
+            "s.onerror=function(){alert('没加载上：确认 " + port + " 端口有服务、token 没变（doubao-gui bridge 查看）')};"
+            "document.documentElement.appendChild(s);"
+            "})()"
+        )
+        page = (
+            "<!doctype html><meta charset='utf-8'><title>豆包桥接书签</title>"
+            "<body style='font:15px/1.75 -apple-system,system-ui,sans-serif;max-width:760px;margin:7vh auto;padding:0 22px;color:#222'>"
+            "<h2 style='margin:0 0 6px'>一个书签搞定</h2>"
+            "<p style='color:#555;margin:0 0 18px'>把下面这个按钮拖到书签栏（或右键「添加到书签」）。"
+            "token 已经写在里面，以后打开豆包点一下就行，不用再粘。</p>"
+            "<p style='margin:0 0 18px'><a draggable='true' href=\"" + code + "\" "
+            "style='display:inline-block;padding:10px 18px;border-radius:10px;background:#1f6feb;color:#fff;"
+            "text-decoration:none;font-weight:600'>拖我到书签栏 · 豆包桥接</a></p>"
+            "<p style='color:#555;margin:0 0 10px'>手机 Chrome 不执行 <code>javascript:</code> 书签（点了没反应），"
+            "手机请用 Tampermonkey 或 Kiwi/Firefox，直接装用户脚本更省事：</p>"
+            "<p style='margin:0 0 18px'><a href='/api/web/userscript?t=" + token + "'>下载用户脚本（自带 token）</a></p>"
+            "<details><summary style='cursor:pointer;color:#555'>书签源码（想手动建书签就复制这一行）</summary>"
+            "<pre style='background:#f4f5f7;padding:10px 12px;border-radius:8px;white-space:pre-wrap;word-break:break-all;font-size:12px'>"
+            + code.replace("&", "&amp;").replace("<", "&lt;") +
+            "</pre></details>"
+            "<p style='color:#888;font-size:13px;margin-top:22px'>token 变了（config 里 bridge_token 被重置）就回到这个页面重新拖一次："
+            "地址 " + base + "/api/web/bookmark?t=&lt;token&gt;</p>"
+            "</body>"
+        )
+        return page
+
     def _web_route(self, path: str, payload: dict) -> None:
         if path == "/api/web/capture":
             if not self._bridge_guard():
@@ -759,6 +799,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/web/bridge.js":
             self._web_bridge_js()
+            return
+        if path == "/api/web/bookmark":
+            token = self._bridge_token()
+            want = (parse_qs(urlparse(self.path).query).get("t") or [""])[0].strip()
+            if not (token and want == token):
+                self._web_token_denied()
+                return
+            body = self._web_bookmarklet(token).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
             return
         if path == "/api/web/userscript":
             self._web_userscript()

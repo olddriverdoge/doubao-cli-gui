@@ -82,22 +82,26 @@ doubao-gui serve   # 只跑桥接接口（不开页面），同一个 8989
 
 3) 油猴里安装 `doubao-bridge.user.js`（Kiwi / Edge / Firefox / Quetta 任选一个支持用户脚本的浏览器），然后打开 `https://www.doubao.com`。左下角出现状态条就说明接管成功。
 
-### 书签小工具（不装任何扩展）
+### 书签小工具（不装任何扩展，一次搞定）
 
-不想装油猴，就把注入做成书签。新建一个书签，名称随便写（比如「豆包桥」），URL 粘下面**这一整行**，不能换行：
+0.1.45 起书签**自带 token**，不用再手填，也不会因为手写引号把 URL 写坏：
+
+1. 打开 `http://127.0.0.1:8989/api/web/bookmark?t=<token>`（`doubao-gui bridge` 会打印完整地址）。
+2. 把页面上的**「拖我到书签栏 · 豆包桥接」**拖进书签栏（或右键「添加到书签」）。
+3. 打开 `doubao.com`，点一下这个书签，左下角出现状态条就接上了。
+
+`doubao-gui bridge` 同时会打印整条书签源码，想手动建书签就复制那一行：
 
 ```js
-javascript:(function(){var K='dbg.bridge.token';var t=localStorage.getItem(K)||prompt('粘贴 bridge token（Termux 里跑 doubao-gui bridge 会打印）');if(!t)return;localStorage.setItem(K,t.trim());var s=document.createElement('script');s.src='http://127.0.0.1:8989/api/web/bridge.js?t='+encodeURIComponent(t.trim());s.onerror=function(){localStorage.removeItem(K);alert('脚本没加载上：先确认 doubao-gui start/serve 在跑、token 对')};document.documentElement.appendChild(s)})()
+javascript:(function(){if(window.__DBG_BRIDGE_VER__)return;var t='<token>';var s=document.createElement('script');s.src='http://127.0.0.1:8989/api/web/bridge.js?t='+encodeURIComponent(t)+'&_='+Date.now();s.onerror=function(){alert('没加载上：确认 8989 有服务、token 对')};document.documentElement.appendChild(s)})()
 ```
 
-然后在 `doubao.com` 页面点一下这个书签，左下角出现状态条就是接上了。
-
-第一次点会弹框要 token——`doubao-gui bridge` 会打印，或看 `~/.config/doubao-cli-gui/config.json` 里的 `bridge_token`。拿到后存进 `localStorage['dbg.bridge.token']`，之后不再问；token 不对会清掉重新问。脚本只连 8989——GUI 和桥接共用一个端口，不再在两个端口之间猜。
+行为约定：已经在跑就静默返回（连点几次不会重复注入）；加载失败会明确弹窗提示端口或 token；token 变了回那页重新拖一次即可。
 
 三条限制，先看清楚再选它：
 
 - **Chrome for Android 不执行 `javascript:` 书签**。Chrome 自己移掉了这个能力，粘进去只会当普通网址打开。手机上要用 Kiwi、Firefox for Android 这类还支持书签小工具的浏览器；桌面 Chromium 系正常。
-- **每次刷新页面都要再点一次**。书签只对当前这次页面加载生效，不是装一次就长期在。要刷新还在，用上面的用户脚本。
+- **每次刷新页面都要再点一次**。书签只对当前这次页面加载生效，不是装一次就长期在。要刷新还在，用用户脚本 `/api/web/userscript?t=<token>`（同样自带 token，装一次长期有效）。
 - 页面的 CSP 如果挡住指向 `127.0.0.1` 的外链脚本，书签会静默失败（连状态条都不出现），这时也还是走用户脚本。
 
 ### 端口：GUI 和桥接都在 8989
@@ -126,6 +130,7 @@ localStorage['dbg.bridge.base'] = 'http://127.0.0.1:8989'
 |---|---|---|
 | GET | `/api/web/ping` | 免 token 探活，返回版本、是否要 token、是否在抓屏 |
 | GET | `/api/web/userscript?t=` | 下载内嵌 token 的用户脚本 |
+| GET | `/api/web/bookmark?t=` | 一键书签页：可拖拽书签（token 已内嵌）+ 用户脚本下载 |
 | GET | `/api/web/bridge.js?t=` | 直接下发脚本（给书签版用） |
 | GET/POST | `/api/web/state` | 浮动条要的精简状态（需 `X-Doubao-Bridge`） |
 | POST | `/api/web/send` \| `stop` \| `approve` \| `resume` \| `switch` \| `config` | 发送、停止、审批、续等、切会话、改配置 |

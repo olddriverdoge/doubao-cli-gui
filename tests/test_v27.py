@@ -19,8 +19,8 @@ class ScriptCase(unittest.TestCase):
             self.py = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.44")
-        self.assertIn("// @version      0.1.44", self.js)
+        self.assertEqual(core.VERSION, "0.1.45")
+        self.assertIn("// @version      0.1.45", self.js)
 
     def test_url_wins(self) -> None:
         self.assertIn("var urlCid = cidFromUrl();", self.js)
