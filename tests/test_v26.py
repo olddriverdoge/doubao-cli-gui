@@ -113,13 +113,13 @@ class ScriptCase(unittest.TestCase):
             self.text = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.45")
-        self.assertIn("// @version      0.1.45", self.text)
+        self.assertEqual(core.VERSION, "0.1.46")
+        self.assertIn("// @version      0.1.46", self.text)
 
     def test_force_retry(self) -> None:
         self.assertIn("function postSend(payload, retried)", self.text)
         self.assertIn("supersede: true", self.text)
-        # 0.1.45：强制接管不再自动重发，必须由用户点「强制接管」按钮
+        # 0.1.46：强制接管不再自动重发，必须由用户点「强制接管」按钮
         self.assertIn("S.forceNext = true;", self.text)
         self.assertIn("data-act', 'force-send'", self.text)
 

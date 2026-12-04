@@ -12,6 +12,31 @@ BRIDGE_PORT="${DOUBAO_GUI_BRIDGE_PORT:-$PORT}"
 URL="http://127.0.0.1:$PORT"
 BRIDGE_URL="http://127.0.0.1:$BRIDGE_PORT"
 
+read_token() {
+  sed -n 's/.*"bridge_token": *"\([^"]*\)".*/\1/p' "$CONF_DIR/config.json" 2>/dev/null | head -n 1
+}
+
+# 手机 Chrome 书签要填的那一行：token 已内嵌，不用手填、不用手拼引号
+bookmarklet() {
+  printf "%s" "javascript:(function(){if(window.__DBG_BRIDGE_VER__)return;var t='$1';var s=document.createElement('script');s.src='$URL/api/web/bridge.js?t='+encodeURIComponent(t)+'&_='+Date.now();s.onerror=function(){alert('没加载上：确认 $PORT 有服务、token 对')};document.documentElement.appendChild(s)})()"
+}
+
+hint_inject() {
+  TOKEN="$(read_token)"
+  [ -z "$TOKEN" ] && return 0
+  echo
+  echo "—— 注入（二选一）——"
+  echo "① 手机 Chrome：书签栏新建书签，网址粘下面这一整行（token 已写好，别再手改）："
+  echo
+  echo "$(bookmarklet "$TOKEN")"
+  echo
+  echo "   注意：Chrome for Android 不执行 javascript: 书签，点了不会有任何反应。"
+  echo "   手机请用 ②，或换 Kiwi / Firefox。"
+  echo "② 用户脚本（自带 token，刷新也在，推荐）："
+  echo "   $URL/api/web/userscript?t=$TOKEN"
+  echo
+}
+
 alive() {
   python3 - "$PORT" <<'PY' 2>/dev/null || echo 0
 import socket
@@ -31,6 +56,7 @@ PY
 start() {
   if [ "$(alive)" = "1" ]; then
     echo "已在运行：$URL"
+    hint_inject
     return 0
   fi
   mkdir -p "$CONF_DIR"
@@ -45,6 +71,7 @@ start() {
     if [ "$(alive)" = "1" ]; then
       echo "已启动：$URL"
       echo "日志：$LOG_FILE"
+      hint_inject
       return 0
     fi
     sleep 0.25
@@ -102,7 +129,7 @@ serve() {
     termux-wake-lock 2>/dev/null || true
   fi
   echo "仅桥接模式：$BRIDGE_URL（与 GUI 同一个端口，不另开）"
-  echo "注入脚本：$BRIDGE_URL/api/web/userscript?t=<token>"
+  hint_inject
   echo "Ctrl+C 退出"
   exec python3 server.py --bridge-only --port "$BRIDGE_PORT"
 }
@@ -163,19 +190,17 @@ PY
 }
 
 bridge() {
-  CFG="$CONF_DIR/config.json"
-  TOKEN="$(sed -n 's/.*"bridge_token": *"\([^"]*\)".*/\1/p' "$CFG" 2>/dev/null | head -n 1)"
+  TOKEN="$(read_token)"
   if [ -z "$TOKEN" ]; then
     echo "还没有 token：先 doubao-gui start，再执行一次"
     return 1
   fi
-  BOOKMARK="javascript:(function(){if(window.__DBG_BRIDGE_VER__)return;var t='$TOKEN';var s=document.createElement('script');s.src='$URL/api/web/bridge.js?t='+encodeURIComponent(t)+'&_='+Date.now();s.onerror=function(){alert('没加载上：确认 $PORT 有服务、token 对')};document.documentElement.appendChild(s)})()"
   echo "token   $TOKEN"
-  echo "书签页  $URL/api/web/bookmark?t=$TOKEN"
-  echo "        打开上面这页，把「拖我到书签栏」拖进书签栏，以后点一下就行（token 已内嵌）"
-  echo "书签源码 $BOOKMARK"
+  echo "书签    $(bookmarklet "$TOKEN")"
   echo "脚本    $URL/api/web/userscript?t=$TOKEN"
-  echo "仅桥接  $BRIDGE_URL/api/web/userscript?t=$TOKEN   # doubao-gui serve"
+  echo
+  echo "手机 Chrome：书签栏新建书签，网址粘「书签」那一整行（token 已内置）。"
+  echo "注意 Chrome for Android 不执行 javascript: 书签，点了没反应——手机请用上面「脚本」那条装 Tampermonkey。"
 }
 
 case "${1:-start}" in
