@@ -113,6 +113,21 @@ CORS 只对 `/api/web/*` 回显 Origin，允许 `Content-Type`、`X-Doubao-Bridg
 
 ---
 
+## 失败要说出来，浮条要能挪（0.1.47）
+
+**CLI 自己的失败现在会显示在浮条上。** 以前 `role:"error"` 只写进 `sessions/<cid>.json`，页面上只剩“没发出去”，原因得去翻文件。现在 `_finish` 把错误记进 `session.last_error`，`/api/web/state` 多一个 `lastError: {text, at, cid, runId}`，浮条红条直接写“本机 CLI 这一轮失败：……”，带「重填」（把那句放回输入框，不自动发）和「知道了」。
+
+典型的一条就是模型名：
+
+```
+本机 CLI 这一轮失败：unknown model · doubao: unknown model "person-deepseek-v4-1-flash-261017".
+Available models: 自动, 豆包 2.1 Lite, …, DeepSeek V4.1 Flash, …
+```
+
+根因是官方页面的模型菜单给的是内部 `model_item_key`（`person-…` 这种 slug），桥接 0.1.15 起会原样透传成 `--model`，CLI 只认显示名。这条会**写进 config 持久化**，所以一条脏配置会让之后每条都失败——用浮条上的「模型」下拉（列表来自 `/api/web/models`）而不是官方模型菜单，就能避开。
+
+**浮条可以拖到任意位置。** 拖标题栏即可，位置存在 `localStorage['dbg.bridge.pos']`；拖过之后不再吸附官方输入框（否则会来回跳），同时把被藏起来的官方输入框还原，避免“框被拖走了、原地也没法打字”。双击标题栏复位，或在控制台 `localStorage.removeItem('dbg.bridge.pos')` 后刷新。
+
 ## 会话：不许发错、不许偷偷发
 
 这几条是真踩过坑之后定下来的，改代码前先读一遍。

@@ -17,8 +17,8 @@ class ScriptCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.46")
-        self.assertIn("// @version      0.1.46", self.js)
+        self.assertEqual(core.VERSION, "0.1.47")
+        self.assertIn("// @version      0.1.47", self.js)
 
     def test_lock_key_and_resolution(self) -> None:
         self.assertIn("cid: 'dbg.bridge.cid'", self.js)
@@ -37,7 +37,7 @@ class ScriptCase(unittest.TestCase):
 
     def test_show_title(self) -> None:
         self.assertIn("function cidTitle(cid)", self.js)
-        # 0.1.46：顶部改用统一标签，「名字 · 尾号」，不再单独拼 title
+        # 0.1.47：顶部改用统一标签，「名字 · 尾号」，不再单独拼 title
         self.assertIn("else parts.push('会话 ' + cidLabel(showCid));", self.js)
         self.assertIn("会话 未识别", self.js)
 

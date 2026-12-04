@@ -29,7 +29,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.46"
+VERSION = "0.1.47"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -531,6 +531,12 @@ class Runner:
             turn.phase = "结束"
         if payload and payload.get("error") and not turn.error:
             turn.error = str(payload["error"])
+            # 0.1.47：CLI 的 error 字段常常只有一句 "unknown model"，
+            # 真正有用的（可用模型清单、登录失效细节）在 stderr 那一行，一起带上。
+            tail = [line.strip() for line in (turn.raw_err or "").strip().splitlines() if line.strip()]
+            extra = tail[-1] if tail else ""
+            if extra and extra != turn.error and extra.lower().startswith("doubao"):
+                turn.error = (turn.error + " · " + extra)[:300]
         if turn.exit_code not in (0, None) and not turn.error:
             tail = turn.raw_err.strip().splitlines()
             turn.error = tail[-1][:200] if tail else f"命令退出码 {turn.exit_code}"
@@ -859,6 +865,9 @@ class Session:
         self.auto_backup: Optional[list] = None
         self.pending: Optional[dict] = None
         self.stalled = False
+        # 0.1.47：CLI 自己的失败（unknown model / 登录失效 / 参数错）要能被页面看见，
+        # 不能只躺在 sessions/<cid>.json 的 role=error 里等人翻文件。
+        self.last_error: Optional[dict] = None
         # 0.1.44：这一轮是「接」过来的（云端在跑、本地没有执行器）。
         # 这种状态没有本地进程回调，必须自己盯云端，否则永远停在 running。
         self.cloud_only = False
@@ -1065,6 +1074,7 @@ class Session:
             "runId": self.run_id,
             "stalled": self.stalled,
             "cloudOnly": bool(getattr(self, "cloud_only", False)),
+            "lastError": getattr(self, "last_error", None),
             "approval": self.approval,
             "pending": self.pending,
             "canSend": self.status not in ("running", "approval"),
@@ -1176,6 +1186,7 @@ class Session:
             return blocked
         self.pending = None
         self.stalled = False
+        self.last_error = None
         self.auto_resume = 0
         self.trace = None
         self._trace_key = ""
@@ -1319,6 +1330,7 @@ class Session:
             return {"ok": False, "error": "有任务在跑，先中止"}
         self.conversation_id = conversation_id
         self.run_id = ""
+        self.last_error = None
         self.cloud_only = False
         self.status = "idle"
         self.phase = "空闲"
@@ -1486,6 +1498,12 @@ class Session:
                 self.status = "error"
                 self.phase = "失败"
                 self.stalled = False
+                self.last_error = {
+                    "text": message,
+                    "at": int(time.time()),
+                    "cid": self.conversation_id,
+                    "runId": self.run_id,
+                }
                 self._add_message("error", message)
         elif status in ("running", "unknown") and idle_turn(payload):
             # 服务端没建任务节点、也没有进度：本地执行器已经断线（CLI 进程退出或超时）

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.46
+// @version      0.1.47
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.46';
+  var SCRIPT_VERSION = '0.1.47';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -81,8 +81,18 @@
     mode: 'dbg.bridge.mode',
     rule: 'dbg.bridge.rule',
     fresh: 'dbg.bridge.fresh',
-    cid: 'dbg.bridge.cid'   // 0.1.28：手动选过的会话，在地址栏没有 id 时锁住它
+    cid: 'dbg.bridge.cid',  // 0.1.28：手动选过的会话，在地址栏没有 id 时锁住它
+    pos: 'dbg.bridge.pos',  // 0.1.47：浮条被拖到哪儿了
+    errSeen: 'dbg.bridge.errseen'  // 0.1.47：哪条 CLI 错误已经点过「知道了」
   };
+
+  function readPos() {
+    try {
+      var v = JSON.parse(get(K.pos, 'null') || 'null');
+      if (v && isFinite(v.left) && isFinite(v.top)) return { left: +v.left, top: +v.top };
+    } catch (e) {}
+    return null;
+  }
   // 由 /api/web/bridge.js?t=<token> 注入，书签方式就不用再手填
   var FALLBACK_TOKEN = (typeof window !== 'undefined' && window.__DBG_BRIDGE_TOKEN__) || '';
 
@@ -579,6 +589,8 @@
     fresh: get(K.fresh, '0') === '1',
     busy: false,
     lastError: '',
+    pos: readPos(),
+    errSeen: Number(get(K.errSeen, '0')) || 0,
     lastFallback: 0,     // 0.1.26：上一次「回退官方」的时间，用来把按钮染成告警色
     offline: true,       // 0.1.19：先按离线渲染，首次 ping 成功才接管官方输入框
     offlineSince: 0,
@@ -627,7 +639,9 @@
     '#dbg-dock.dark{background:rgba(28,29,34,.97);color:#e8eaf0}',
     '#dbg-dock.light{background:rgba(255,255,255,.98);color:#1c1e23}',
     '#dbg-dock.collapsed{padding:6px 10px}',
-    '#dbg-dock .dbg-head{display:flex;align-items:center;gap:6px;font-size:11.5px;opacity:.85;margin-bottom:6px;cursor:default}',
+    '#dbg-dock .dbg-head{display:flex;align-items:center;gap:6px;font-size:11.5px;opacity:.85;margin-bottom:6px;cursor:move;user-select:none;touch-action:none}',
+    '#dbg-dock.dragging{transition:none;opacity:.96}',
+    '#dbg-dock .dbg-err{color:#ffb4b4;word-break:break-word}',
     '#dbg-dock .dbg-dot{width:7px;height:7px;border-radius:50%;flex:0 0 auto;background:#6e7681}',
     '#dbg-dock .dbg-dot.on{background:#2ea043;box-shadow:0 0 6px rgba(46,160,67,.7)}',
     '#dbg-dock .dbg-meta{opacity:.66;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}',
@@ -692,6 +706,49 @@
     return best;
   }
 
+  // 0.1.47：整条浮条可以拖到任意位置。抓手是标题栏，双击复位。
+  // 拖过之后不再吸附官方输入框（不然会来回跳），只在小屏上做边界钳制。
+  function wireDrag() {
+    if (!dock) return;
+    var head = dock.querySelector('.dbg-head');
+    if (!head) return;
+    var drag = null;
+    head.addEventListener('pointerdown', function (ev) {
+      if (ev.button != null && ev.button !== 0) return;
+      var tag = (ev.target && ev.target.tagName || '').toLowerCase();
+      if (tag === 'button' || tag === 'select' || tag === 'input') return;
+      var r = dock.getBoundingClientRect();
+      drag = { dx: ev.clientX - r.left, dy: ev.clientY - r.top };
+      S.pos = { left: r.left, top: r.top };
+      dock.classList.add('dragging');
+      if (head.setPointerCapture) { try { head.setPointerCapture(ev.pointerId); } catch (e) {} }
+      ev.preventDefault();
+    });
+    head.addEventListener('pointermove', function (ev) {
+      if (!drag) return;
+      S.pos = { left: ev.clientX - drag.dx, top: ev.clientY - drag.dy };
+      applyPos();
+    });
+    var finish = function () {
+      if (!drag) return;
+      drag = null;
+      dock.classList.remove('dragging');
+      if (S.pos) set(K.pos, JSON.stringify({ left: Math.round(S.pos.left), top: Math.round(S.pos.top) }));
+      dockGeometry();
+    };
+    head.addEventListener('pointerup', finish);
+    head.addEventListener('pointercancel', finish);
+    head.addEventListener('dblclick', function (ev) {
+      var tag = (ev.target && ev.target.tagName || '').toLowerCase();
+      if (tag === 'button' || tag === 'select') return;
+      S.pos = null;
+      try { localStorage.removeItem(K.pos); } catch (e) {}
+      dock.style.top = 'auto';
+      dockGeometry();
+      toast('浮条位置已复位');
+    });
+  }
+
   function composerBox(el) {
     var node = el;
     var i = 0;
@@ -704,8 +761,29 @@
     return el;
   }
 
+  function applyPos() {
+    if (!dock || !S.pos) return;
+    var w = S.collapsed ? dock.offsetWidth : Math.min(560, window.innerWidth - 24);
+    if (!S.collapsed) dock.style.width = w + 'px';
+    var maxLeft = Math.max(0, window.innerWidth - (dock.offsetWidth || w) - 4);
+    var maxTop = Math.max(0, window.innerHeight - (dock.offsetHeight || 60) - 4);
+    var left = Math.min(Math.max(0, S.pos.left), maxLeft);
+    var top = Math.min(Math.max(0, S.pos.top), maxTop);
+    dock.style.left = Math.round(left) + 'px';
+    dock.style.top = Math.round(top) + 'px';
+    dock.style.bottom = 'auto';
+  }
+
   function dockGeometry() {
     if (!dock) return;
+    // 0.1.47：用户把浮条拖走过，就别再抢位置——并且把官方输入框还原出来，
+    // 否则「框被拖走了，原来的输入框又是隐藏的」，人就没地方打字了。
+    if (S.pos) {
+      if (hiddenBox) { hiddenBox.style.visibility = ''; hiddenBox = null; }
+      anchorBox = null;
+      applyPos();
+      return;
+    }
     var anchor = findAnchor();
     var box = anchor ? composerBox(anchor) : null;
     if (box !== anchorBox) {
@@ -832,6 +910,8 @@
     ].join('');
 
     document.body.appendChild(dock);
+    wireDrag();
+    if (S.pos) { S.collapsed = false; dock.classList.remove('collapsed'); }
 
     var ta = dock.querySelector('.dbg-input');
     ta.addEventListener('input', function () {
@@ -871,6 +951,19 @@
         var go = pendingCid;
         pendingCid = '';
         jump(go);
+        return;
+      }
+      if (act === 'refill-last') {
+        // 只把失败的那句放回输入框，绝不自动发——发送必须由人再点一次
+        var back = dock.querySelector('.dbg-input');
+        if (back && S.lastText) { back.value = S.lastText; back.focus(); }
+        return;
+      }
+      if (act === 'dismiss-error') {
+        var at = (S.data && S.data.lastError && Number(S.data.lastError.at)) || Math.floor(Date.now() / 1000);
+        S.errSeen = at;
+        set(K.errSeen, at);
+        paint();
         return;
       }
       if (act === 'retry-send') {
@@ -1433,6 +1526,29 @@
         warn.style.color = '';
         warn.textContent = '本机还有 ' + d.siblings.length + ' 个桥接服务在跑（pid ' + pids
           + '），两边会互相接管。先关掉多余的那个：doubao-gui stop';
+      } else if (d && d.lastError && (Number(d.lastError.at) || 0) > S.errSeen) {
+        // 0.1.47：以前 CLI 自己的失败只写进 sessions/<cid>.json 的 role=error，
+        // 页面这边一片安静，只能看到「没发出去」却不知道为什么。现在原文摆出来。
+        warn.style.display = 'block';
+        warn.style.background = 'rgba(209,36,47,.16)';
+        warn.style.color = '#ffb4b4';
+        warn.textContent = '';
+        var errText = document.createElement('span');
+        errText.className = 'dbg-err';
+        errText.textContent = '本机 CLI 这一轮失败：' + String(d.lastError.text || '').slice(0, 260);
+        warn.appendChild(errText);
+        if (S.lastText) {
+          var refill = document.createElement('button');
+          refill.setAttribute('data-act', 'refill-last');
+          refill.textContent = '重填';
+          refill.style.cssText = 'margin-left:6px;border:0;border-radius:8px;padding:3px 10px;background:#d1242f;color:#fff;font-size:12px;cursor:pointer';
+          warn.appendChild(refill);
+        }
+        var ack = document.createElement('button');
+        ack.setAttribute('data-act', 'dismiss-error');
+        ack.textContent = '知道了';
+        ack.style.cssText = 'margin-left:6px;border:1px solid rgba(255,255,255,.35);border-radius:8px;padding:3px 10px;background:transparent;color:inherit;font-size:12px;cursor:pointer';
+        warn.appendChild(ack);
       } else if (d && d.stalled) {
         warn.style.display = 'block';
         warn.style.background = '';

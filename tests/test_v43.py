@@ -65,9 +65,9 @@ class IntentGateCase(unittest.TestCase):
         self.call("/api/web/state")
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.46")
+        self.assertEqual(core.VERSION, "0.1.47")
         js = open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
-        self.assertIn("var SCRIPT_VERSION = '0.1.46';", js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.47';", js)
 
     def test_intent_requires_live_script(self) -> None:
         status, payload = self.call("/api/web/intent", {"inst": "ghost"},

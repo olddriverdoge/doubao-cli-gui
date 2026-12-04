@@ -76,8 +76,8 @@ class CloudWatchCase(unittest.TestCase):
 
 class FastAttachCase(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertIn("var SCRIPT_VERSION = '0.1.46';", JS)
-        self.assertEqual(core.VERSION, "0.1.46")
+        self.assertIn("var SCRIPT_VERSION = '0.1.47';", JS)
+        self.assertEqual(core.VERSION, "0.1.47")
 
     def test_history_hooks(self) -> None:
         self.assertIn("function hookHistory()", JS)

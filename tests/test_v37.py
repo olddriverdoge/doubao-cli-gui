@@ -13,7 +13,7 @@ import core  # noqa: E402
 
 class ConfigCase(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.46")
+        self.assertEqual(core.VERSION, "0.1.47")
 
     def test_config_outside_repo(self) -> None:
         self.assertFalse(os.path.abspath(core.CONFIG_PATH).startswith(ROOT + os.sep))
