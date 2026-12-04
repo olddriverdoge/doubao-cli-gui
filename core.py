@@ -15,6 +15,7 @@ stdout 在 POSIX 上单独走管道，用来收 `--json` 回执。
 from __future__ import annotations
 
 import glob
+import io
 import json
 import os
 import queue
@@ -29,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.48"
+VERSION = "0.1.49"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -758,6 +759,62 @@ def parse_receipt(data: dict) -> dict:
     }
 
 
+def models_from_error(text: str) -> List[str]:
+    """0.1.49：从 CLI 自己的报错里挖出可用模型清单。
+
+    `unknown model "x". Available models: 自动, 豆包 2.1 Lite, …` 这行是 CLI
+    打印的权威名单，比再起一个进程去问 models 更可靠（models 要联网、会超时）。
+    """
+    body = str(text or "")
+    mark = "available models"
+    idx = body.lower().find(mark)
+    if idx < 0:
+        return []
+    tail = body[idx + len(mark):].lstrip(" :：")
+    tail = tail.split("\n")[0]
+    names: List[str] = []
+    for raw in re.split(r"[,，、;；]", tail):
+        name = raw.strip().strip("`'\"")
+        if not name or len(name) > 40:
+            continue
+        if name.lower().startswith("(or") or "model" in name.lower() and len(name) > 20:
+            continue
+        if name not in names:
+            names.append(name)
+    return names[:40]
+
+
+def harvest_models_from_sessions(limit: int = 40) -> List[str]:
+    """从本地会话文件里翻上一次 unknown model 的报错，捞出可用模型。"""
+    # 只认当前 config 目录下的会话文件：别去翻别处的旧目录，
+    # 否则测试/多实例会把别人的历史当成自己的模型来源。
+    folder = os.path.join(CONFIG_DIR, "sessions")
+    if not os.path.isdir(folder):
+        return []
+    files = sorted(
+        (os.path.join(folder, name) for name in os.listdir(folder) if name.endswith(".json")),
+        key=lambda path: os.path.getmtime(path) if os.path.exists(path) else 0,
+        reverse=True,
+    )
+    for path in files[:20]:
+        try:
+            with io.open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except Exception:
+            continue
+        texts: List[str] = []
+        if isinstance(data, dict):
+            for row in data.get("messages") or []:
+                if isinstance(row, dict) and row.get("role") == "error":
+                    texts.append(str(row.get("content") or row.get("text") or ""))
+            texts.append(str(data.get("lastError") or ""))
+        for text in texts:
+            names = models_from_error(text)
+            if names:
+                return names
+    return []
+
+
 def read_conversation(config: dict, conversation_id: str, limit: int = 60) -> Optional[list]:
     """用 CLI 的 sessions read 回读服务端历史，GUI 不再只有本地那点记录。"""
     if not conversation_id:
@@ -881,6 +938,7 @@ class Session:
         # 0.1.47：CLI 自己的失败（unknown model / 登录失效 / 参数错）要能被页面看见，
         # 不能只躺在 sessions/<cid>.json 的 role=error 里等人翻文件。
         self.last_error: Optional[dict] = None
+        self.models_last: Optional[dict] = None
         # 0.1.44：这一轮是「接」过来的（云端在跑、本地没有执行器）。
         # 这种状态没有本地进程回调，必须自己盯云端，否则永远停在 running。
         self.cloud_only = False
@@ -1078,6 +1136,24 @@ class Session:
             return ""
         return Runner._reply_text(payload)
 
+    def _learn_models(self, names: List[str], source: str = "cli") -> None:
+        """0.1.49：记下可用的模型名（CLI 名单 / 它自己的报错），供下拉与校验用。"""
+        clean = [str(name).strip() for name in (names or []) if str(name).strip()]
+        if not clean:
+            return
+        global KNOWN_MODELS
+        KNOWN_MODELS = clean
+        if list(self.config.get("models_cache") or []) != clean:
+            self.config["models_cache"] = clean
+            save_config(self.config)
+        self.models_last = {
+            "ok": True,
+            "source": source,
+            "count": len(clean),
+            "at": int(time.time()),
+        }
+        self.emit({"type": "snapshot", "data": self.snapshot()})
+
     def bridge_state(self) -> dict:
         """给网页桥接用的精简状态：够画一条浮动条，不夹带整份历史。"""
         return {
@@ -1088,6 +1164,7 @@ class Session:
             "stalled": self.stalled,
             "cloudOnly": bool(getattr(self, "cloud_only", False)),
             "lastError": getattr(self, "last_error", None),
+            "modelsLast": getattr(self, "models_last", None),
             "approval": self.approval,
             "pending": self.pending,
             "canSend": self.status not in ("running", "approval"),
@@ -1517,6 +1594,9 @@ class Session:
                     "cid": self.conversation_id,
                     "runId": self.run_id,
                 }
+                # 0.1.49：这段报错里就带着 CLI 认可的模型清单，顺手把它收下来，
+                # 页面下拉立刻就有得选，不用等 /api/web/models 起来。
+                self._learn_models(models_from_error(message), "cli-error")
                 self._add_message("error", message)
         elif status in ("running", "unknown") and idle_turn(payload):
             # 服务端没建任务节点、也没有进度：本地执行器已经断线（CLI 进程退出或超时）

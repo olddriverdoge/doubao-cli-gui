@@ -40,9 +40,9 @@ class ModelFlagCase(unittest.TestCase):
         return self.session.runner._model_flags()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.48")
+        self.assertEqual(core.VERSION, "0.1.49")
         js = open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
-        self.assertIn("var SCRIPT_VERSION = '0.1.48';", js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.49';", js)
 
     def test_internal_slug_never_becomes_model_flag(self) -> None:
         # 正是把上一轮搞成 unknown model 的那个值
@@ -159,9 +159,10 @@ class ResumeScriptCase(unittest.TestCase):
     def test_default_is_sent_explicitly(self) -> None:
         self.assertIn("body.model = S.config.model || '';", self.js)
 
-    def test_bad_current_model_is_disabled_option(self) -> None:
-        self.assertIn("bad.disabled = true;", self.js)
+    def test_bad_current_model_is_flagged(self) -> None:
+        # 0.1.49 起模型改成自定义下拉，脏值仍是不可点的红字项
         self.assertIn("CLI 不认", self.js)
+        self.assertIn("make('div', '⚠ ' + current", self.js)
 
 
 if __name__ == "__main__":

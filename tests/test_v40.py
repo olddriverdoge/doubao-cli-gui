@@ -68,9 +68,9 @@ class SendSourceCase(unittest.TestCase):
 
     # -- 代码层断言
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.48")
+        self.assertEqual(core.VERSION, "0.1.49")
         js = open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
-        self.assertIn("var SCRIPT_VERSION = '0.1.48';", js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.49';", js)
         self.assertIn("var SEND_SOURCE = 'userscript';", js)
         self.assertIn("headers['X-Doubao-Bridge-Source'] = SEND_SOURCE;", js)
 

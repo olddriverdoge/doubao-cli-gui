@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.48
+// @version      0.1.49
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.48';
+  var SCRIPT_VERSION = '0.1.49';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -413,6 +413,66 @@
     return S.models.some(function (m) { return String(m.name) === v; });
   }
 
+  // 0.1.49：模型下拉自己做，不用 <select>。
+  // 原生 select 只能把名字截断到固定宽度，且没法在收起状态滚动；
+  // 这里收起时超宽就走马灯，展开后整行换行显示全名。
+  function modelLabel(name) {
+    var v = String(name || '');
+    return v ? v : '默认（CLI 自带）';
+  }
+
+  function paintModelPicker(current) {
+    if (!dock) return;
+    var btn = dock.querySelector('.dbg-model-btn');
+    var list = dock.querySelector('.dbg-model-list');
+    if (!btn || !list) return;
+    var label = modelLabel(current);
+    var txt = btn.querySelector('.dbg-model-text');
+    if (txt && txt.textContent !== label) txt.textContent = label;
+    btn.title = label + (S.modelsError ? '\n' + S.modelsError : '\n点一下换模型');
+    // 每次 paint 重算宽度：溢出了才滚动，没溢出就老老实实待着
+    btn.classList.remove('marquee');
+    btn.style.removeProperty('--roll');
+    var box = btn.clientWidth;
+    var need = txt ? txt.scrollWidth : 0;
+    if (box > 0 && need > box + 2) {
+      btn.style.setProperty('--roll', (-(need - box + 8)) + 'px');
+      btn.classList.add('marquee');
+    }
+
+    var sig = S.models.map(function (m) { return m.name; }).join('\u0001')
+      + '|' + current + '|' + (S.modelsError || '') + '|' + (S.modelsLoading ? '1' : '0');
+    if (list.__sig !== sig) {
+      list.__sig = sig;
+      list.innerHTML = '';
+      var make = function (tag, text, cls, title, act) {
+        var node = document.createElement(tag);
+        node.className = 'dbg-opt' + (cls ? ' ' + cls : '');
+        node.textContent = text;
+        if (title) node.title = title;
+        if (act) node.setAttribute('data-act', act);
+        list.appendChild(node);
+        return node;
+      };
+      var dflt = make('button', label === modelLabel('') ? '默认（CLI 自带）✓' : '默认（CLI 自带）', current ? '' : 'cur', '不传 --model，用 CLI 自己的默认模型', 'model-opt');
+      dflt.setAttribute('data-model', '');
+      if (S.models.length) {
+        S.models.forEach(function (m) {
+          var row = make('button', String(m.name), m.name === current ? 'cur' : '', '', 'model-opt');
+          row.setAttribute('data-model', m.name);   // 全名，不截断
+        });
+      } else {
+        make('div', '（清单没拿到：' + (S.modelsError || 'CLI 没答上来') + '）', 'bad', '仍然可以直接用「默认」发送');
+      }
+      if (current && !modelKnown(current)) {
+        make('div', '⚠ ' + current + ' · CLI 不认，选「默认」清掉', 'bad', '豆包网页的内部标识（person-…），不是 CLI 模型名');
+      }
+      var reload = make('div', S.modelsLoading ? '↻ 正在重新加载…' : '↻ 重新加载清单', 'meta', '重新问一次本机 CLI', 'model-reload');
+      reload.setAttribute('data-act', 'model-reload');
+    }
+    list.style.display = S.modelMenuOpen ? 'block' : 'none';
+  }
+
   function failSend(reason, text) {
     S.lastError = String(reason || '发送失败');
     S.lastText = String(text || '');
@@ -598,6 +658,7 @@
     models: [],
     sessions: [],
     drawer: false,
+    modelMenuOpen: false,
     collapsed: false,
     fresh: get(K.fresh, '0') === '1',
     busy: false,
@@ -675,6 +736,21 @@
     '#dbg-dock .dbg-chip.need{background:rgba(209,36,47,.24);color:#ffb4b4;box-shadow:0 0 0 1px rgba(209,36,47,.5)}',
     '#dbg-dock .dbg-chip button{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:0;opacity:.9}',
     '#dbg-dock .dbg-chip select{border:0;background:transparent;color:inherit;font:inherit;max-width:110px;outline:0;cursor:pointer}',
+    // 0.1.49：模型名不再按 12 字截断。收起时放不下就走马灯，展开后整行换行显示全名。
+    '#dbg-dock .dbg-model{position:relative;overflow:visible;max-width:none}',
+    '#dbg-dock .dbg-model-btn{position:relative;max-width:186px;overflow:hidden;display:inline-block;padding-right:10px;text-align:left}',
+    '#dbg-dock .dbg-model-text{display:inline-block;white-space:nowrap;will-change:transform}',
+    '#dbg-dock .dbg-model-btn.marquee .dbg-model-text{animation:dbg-roll 6s ease-in-out infinite alternate}',
+    '#dbg-dock .dbg-model-btn::after{content:"\\25BE";position:absolute;right:0;top:0;opacity:.45;font-size:10px}',
+    '#dbg-dock .dbg-model-list{position:absolute;z-index:20;top:100%;left:0;margin-top:6px;min-width:220px;max-width:320px;max-height:280px;',
+    'overflow:auto;padding:4px;border-radius:10px;background:#1c1f24;border:1px solid rgba(128,128,128,.35);box-shadow:0 10px 28px rgba(0,0,0,.5)}',
+    '#dbg-dock .dbg-opt{display:block;width:100%;text-align:left;padding:5px 8px;border:0;border-radius:8px;background:transparent;',
+    'color:inherit;font:12px/1.45 inherit;white-space:normal;word-break:break-all;cursor:pointer}',
+    '#dbg-dock .dbg-opt:hover{background:rgba(31,111,235,.25)}',
+    '#dbg-dock .dbg-opt.cur{color:#79b8ff}',
+    '#dbg-dock .dbg-opt.bad{color:#ffb4b4;opacity:.7;cursor:default}',
+    '#dbg-dock .dbg-opt.meta{opacity:.55;font-size:11px;cursor:default}',
+    '@keyframes dbg-roll{from{transform:translateX(0)}to{transform:translateX(var(--roll,0px))}}',
     '#dbg-dock .dbg-chip .lab{opacity:.55}',
     '#dbg-dock .dbg-drawer{margin-top:8px;padding-top:8px;border-top:1px solid rgba(128,128,128,.22);display:none}',
     '#dbg-dock .dbg-drawer.open{display:block}',
@@ -868,7 +944,9 @@
           + '<button data-act="rescan" title="重新读一次地址栏，看看为什么认不出会话">定位</button></span>',
         '<span class="dbg-chip"><span class="lab">模式</span><select data-k="mode">',
           '<option value="work">work</option><option value="chat">chat</option></select></span>',
-        '<span class="dbg-chip"><span class="lab">模型</span><select data-k="model"></select></span>',
+        '<span class="dbg-chip dbg-model"><span class="lab">模型</span>',
+          '<button type="button" class="dbg-model-btn" data-act="model-menu" title="选择模型"><span class="dbg-model-text">默认</span></button>',
+          '<div class="dbg-model-list" style="display:none"></div></span>',
         '<span class="dbg-chip"><span class="lab">推理</span><select data-k="reasoning">',
           '<option value="">默认</option><option value="low">low</option><option value="medium">medium</option>',
           '<option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option></select></span>',
@@ -1063,7 +1141,7 @@
       if (act === 'drawer') {
         S.drawer = !S.drawer;
         dock.querySelector('.dbg-drawer').classList.toggle('open', S.drawer);
-        if (S.drawer) loadModels();
+        // 0.1.49：模型清单不再靠「展开抽屉」触发，boot 与定时软刷新各自会问
         return;
       }
       var allow = target.getAttribute && target.getAttribute('data-allow');
@@ -1289,15 +1367,37 @@
     setTimeout(poll, 120);
   }
 
-  function loadModels() {
-    if (S.models.length) return;
-    rpc('/api/web/models').then(function (r) {
+  // 0.1.49：模型清单要联网，CLI 那边本来就时好时坏。失败不当作致命错误，
+  // 记下原因 + 来源，浮条给一颗「重试」，服务端会用缓存兜住。
+  function loadModels(force) {
+    // force === true 才带上服务端 ?force=1；'soft' 只跳过本地「已有就不问」的短路
+    if (S.modelsLoading) return;
+    if (!force && S.models.length) return;
+    S.modelsLoading = true;
+    rpc('/api/web/models' + (force === true ? '?force=1' : '')).then(function (r) {
+      S.modelsLoading = false;
       if (!r) return;
-      S.models = r.models || [];
+      var incoming = r.models || [];
+      // 0.1.49：以前这里是直接赋值，任何一次「空回包」都会把已经拿到的清单刷没，
+      // 于是模型下拉在运行一段时间后自己变回「没拿到」。空包不覆盖好数据。
+      if (incoming.length || !S.models.length) S.models = incoming;
       S.modelsStale = !!r.stale;
-      S.modelsError = r.ok ? (r.stale ? 'CLI 查询失败，用的是上次缓存的清单' : '') : String(r.error || '拿不到模型清单');
+      S.modelsLast = r.modelsLast || null;
+      var src = (S.modelsLast && S.modelsLast.source) || '';
+      S.modelsSource = src === 'cache' ? '上次缓存' : (src === 'session-error' ? '从报错里找回的清单' : (src === 'cli-error' ? '从报错里找回的清单' : ''));
+      if (!r.ok) {
+        S.modelsError = String(r.error || '拿不到模型清单');
+      } else if (r.stale) {
+        S.modelsError = 'CLI 这次没答上来（' + String(r.error || '超时/失败').slice(0, 80) + '），用的是' + (S.modelsSource || '缓存');
+      } else {
+        S.modelsError = '';
+      }
       paint();
-    }).catch(function () {});
+    }).catch(function (e) {
+      S.modelsLoading = false;
+      S.modelsError = '连不上本机服务：' + (e && e.message || e);
+      paint();
+    });
   }
 
   function loadSessions() {
@@ -1447,35 +1547,7 @@
     setSel('reasoning', cfg.reasoning || '');
     setSel('permission', cfg.permission || 'ask_risky');
 
-    var modelSel = dock.querySelector('select[data-k="model"]');
-    if (modelSel) {
-      var current = cfg.model || '';
-      var msig = S.models.map(function (m) { return m.name; }).join(',') + '|' + current + '|' + S.models.length;
-      if (modelSel.__sig !== msig) {
-        modelSel.__sig = msig;
-        modelSel.innerHTML = '';
-        modelSel.appendChild(opt('', S.models.length ? '默认（CLI 自带）' : '默认', current));
-        S.models.forEach(function (m) {
-          modelSel.appendChild(opt(m.name, String(m.name).slice(0, 12), current));
-        });
-        if (current && !S.models.some(function (m) { return m.name === current; })) {
-          // 0.1.48：以前这里把脏值也塞成可选项，看着像「有一个叫 person-… 的模型」。
-          // 现在标成不可选的红字项，让人一眼知道是它把上一轮搞挂的，选「默认」即可清掉。
-          var bad = opt(current, '⚠ ' + String(current).slice(0, 14) + ' · CLI 不认', current);
-          bad.disabled = true;
-          bad.title = '这是豆包网页的内部模型标识，CLI 不认识。选「默认」或换成下面任意一个。';
-          modelSel.appendChild(bad);
-        }
-        if (!S.models.length) {
-          var none = opt('__none', '（模型清单没拿到）', current);
-          none.disabled = true;
-          none.title = S.modelsError || '';
-          modelSel.appendChild(none);
-        }
-      }
-      modelSel.title = S.modelsError || (S.models.length ? '模型来自本机 CLI（doubao models）' : '模型清单暂时没拿到');
-      modelSel.style.borderColor = S.modelsError ? 'rgba(191,135,0,.6)' : '';
-    }
+    paintModelPicker(cfg.model || '');
 
     // 0.1.41：只要这一轮在跑（不管是谁发起的），停止就得一直摆在明面上
     var live = !!(d && (d.status === 'running' || d.status === 'approval'));
@@ -1667,6 +1739,20 @@
         open.style.cssText = 'margin-left:6px;border:0;border-radius:8px;padding:3px 10px;background:#1f6feb;color:#fff;font-size:12px;cursor:pointer';
         warn.appendChild(tip);
         warn.appendChild(open);
+      } else if (!S.models.length) {
+        // 0.1.49：模型清单没拿到时不能只留一句「没拿到」，得能重试，还要说清是哪一步挂了
+        warn.style.display = 'block';
+        warn.style.background = 'rgba(191,135,0,.14)';
+        warn.style.color = '#e3b341';
+        warn.textContent = '';
+        var mTip = document.createElement('span');
+        mTip.textContent = '模型清单没拿到（' + String(S.modelsError || 'CLI 没答上来').slice(0, 120) + '），仍可用「默认」发送';
+        var mBtn = document.createElement('button');
+        mBtn.setAttribute('data-act', 'models-retry');
+        mBtn.textContent = S.modelsLoading ? '查询中…' : '重试';
+        mBtn.style.cssText = 'margin-left:6px;border:0;border-radius:8px;padding:3px 10px;background:#bf8700;color:#fff;font-size:12px;cursor:pointer';
+        warn.appendChild(mTip);
+        warn.appendChild(mBtn);
       } else {
         warn.style.display = 'none';
       }
@@ -1675,9 +1761,38 @@
 
   // 续等按钮（动态插入，单独挂一次）
   document.addEventListener('click', function (ev) {
-    var t = ev.target;
-    if (t && t.getAttribute && t.getAttribute('data-act') === 'resume') {
+    var node = ev.target;
+    var act = '';
+    while (node && node !== document) {
+      if (node.getAttribute && node.getAttribute('data-act')) { act = node.getAttribute('data-act'); break; }
+      node = node.parentNode;
+    }
+    if (act === 'model-menu') {
+      S.modelMenuOpen = !S.modelMenuOpen;
+      paint();
+      ev.stopPropagation();
+      return;
+    }
+    if (act === 'model-opt' && node && node.getAttribute) {
+      var picked = node.getAttribute('data-model') || '';
+      S.modelMenuOpen = false;
+      S.config = S.config || {};
+      S.config.model = picked;
+      paint();
+      act2('/api/web/config', { model: picked }).then(paint);
+      ev.stopPropagation();
+      return;
+    }
+    if (act === 'model-reload') {
+      loadModels(true);
+      ev.stopPropagation();
+      return;
+    }
+    if (S.modelMenuOpen) { S.modelMenuOpen = false; paint(); }
+    if (act === 'resume') {
       act2('/api/web/resume', {});
+    } else if (act === 'models-retry') {
+      loadModels(true);
     }
   }, true);
 
@@ -1719,8 +1834,16 @@
     }).finally(function () {
       paint();
       slowTick += 1;
-      if (slowTick % 8 === 0) { dockGeometry(); loadSessions(); }
-      if (slowTick % 40 === 0) S.models = [];
+      if (slowTick % 8 === 0) {
+        dockGeometry();
+        loadSessions();
+        // 0.1.49：清单空了（刷新过、或开机那次没答上来）就隔一会儿补一次，不用人点「更多」
+        if (!S.models.length && !S.modelsLoading) loadModels();
+      }
+      // 0.1.49：这里原来是 `if (slowTick % 40 === 0) S.models = [];`——
+      // 每 ~48 秒把自己拿到的模型清单清空一次，而补拉又只挂在「更多」上，
+      // 于是「加载成功后过一会儿就变成获取不到」。改成软刷新，不清空。
+      if (slowTick % 40 === 0) loadModels('soft');
     });
   }
 
@@ -1746,6 +1869,9 @@
     if (!document.body) { setTimeout(boot, 300); return; }
     build();
     paint();
+    // 0.1.49：实测模型下拉要等点了「更多」才有内容——loadModels 以前只挂在抽屉展开里。
+    // 模型这一格一直在主行露着，所以启动时就得问一次，别等人点开抽屉。
+    loadModels();
     toast('桥接脚本 ' + SCRIPT_VERSION + ' 已注入');
     try { console.info('[doubao-bridge] version ' + SCRIPT_VERSION); } catch (e) {}
     poll();

@@ -133,6 +133,13 @@ def _unregister_instance() -> None:
         pass
 
 
+# 0.1.49：模型清单缓存。CLI 的 models 要联网，慢且会超时；页面一刷新就来问一次，
+# 并发起多个进程还会互相抢登录态。这里做单飞 + 60 秒 TTL。
+_MODELS_CACHE: dict = {}
+_MODELS_CACHE_TTL = 60
+_MODELS_LOCK = threading.Lock()
+
+
 def _script_version() -> str:
     """从 bridge.user.js 里抠 SCRIPT_VERSION，ping 时一并返回。"""
     try:
@@ -565,17 +572,22 @@ class Handler(BaseHTTPRequestHandler):
             rows.append({"id": str(row.get("id") or ""), "title": str(row.get("title") or row.get("id") or "")[:40]})
         return {"ok": True, "sessions": rows, "current": self.session.conversation_id}
 
-    def _web_models(self) -> dict:
-        data = self._list_models()
+    def _web_models(self, force: bool = False) -> dict:
+        data = self._list_models(force=force)
         if not data.get("ok"):
             # 0.1.48：以前这里直接回 {"ok": False}，前端只拿到空列表 →
             # 下拉永远只剩「默认」，看上去像「模型选择坏了」。原因必须带出去。
-            return {"ok": False, "models": [], "error": str(data.get("error") or "查询失败")[:200]}
+            return {"ok": False, "models": [], "error": str(data.get("error") or "查询失败")[:200],
+                    "modelsLast": data.get("modelsLast")}
         rows = [{"id": str(item.get("id") or ""), "name": str(item.get("name") or "")} for item in data.get("models") or []]
         out = {"ok": True, "models": rows}
         if data.get("stale"):
             out["stale"] = True
             out["error"] = str(data.get("error") or "")[:200]
+        if data.get("cachedAt"):
+            # 命中 TTL 缓存时告诉前端「这是多久以前问到的」，别再以为刚查过
+            out["cachedAt"] = data["cachedAt"]
+        out["modelsLast"] = data.get("modelsLast") or getattr(self.session, "models_last", None)
         return out
 
     def _web_switch(self, payload: dict) -> dict:
@@ -740,7 +752,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/web/sessions":
             self._json(self._web_sessions())
         elif path == "/api/web/models":
-            self._json(self._web_models())
+            self._json(self._web_models(force=bool(payload.get("force"))))
         else:
             self._json({"ok": False, "error": "未知的桥接接口"}, 404)
 
@@ -808,7 +820,9 @@ class Handler(BaseHTTPRequestHandler):
             if path.endswith("sessions"):
                 self._json(self._web_sessions())
             else:
-                self._json(self._web_models())
+                query = parse_qs(urlparse(self.path).query)
+                force = str((query.get("force") or ["0"])[0]).lower() in ("1", "true", "yes")
+                self._json(self._web_models(force=force))
             return
         if BRIDGE_ONLY:
             # 0.1.21：只跑桥接时，页面/SSE/GUI 接口一律拒绝，避免两个实例抢同一份状态
@@ -1159,53 +1173,109 @@ class Handler(BaseHTTPRequestHandler):
             "archived": archived,
         }
 
-    def _list_models(self) -> dict:
-        code, stdout, stderr = self._cli(self._base_argv("models", "--json"))
-        if code != 0:
-            # 0.1.48：CLI 的 models 依赖网页会话/CDP，拿不到是常事。
-            # 这时用上次成功的清单（config 里的 models_cache），别让下拉只剩「默认」。
-            cached = list(self.session.config.get("models_cache") or [])
-            if cached:
-                core.KNOWN_MODELS = cached
-                return {
-                    "ok": True,
-                    "stale": True,
-                    "models": [{"id": n, "name": n, "selected": False} for n in cached],
-                    "error": (stderr or stdout or "查询失败").strip()[:200],
-                }
-            return {"ok": False, "error": (stderr or stdout or "查询失败").strip()[:200]}
+    def _list_models(self, force: bool = False) -> dict:
+        """问 CLI 要模型清单。
+
+        0.1.49：CLI 的 models 要联网/要登录态，实测大部分时候会慢或直接失败。
+        所以这里不再是「一次调用决定成败」：
+          1. 60 秒内复用上次结果（force 可跳过）；
+          2. 失败重试一次，并把超时放宽到 45 秒；
+          3. 仍失败就依次回退：上次成功清单 → 本地会话文件里 unknown model 报错附带的清单；
+          4. 每次尝试都记进 session.models_last（code/ms/来源/原因），页面能看到为什么。
+        """
+        config = self.session.config
+        key = "|".join([str(config.get("bin") or ""), str(config.get("profile") or ""),
+                        ",".join(str(x) for x in (config.get("binArgs") or []))])
+        now = time.time()
+        with _MODELS_LOCK:
+            hit = _MODELS_CACHE.get(key)
+        if hit and not force and (now - float(hit.get("at") or 0)) < _MODELS_CACHE_TTL:
+            return dict(hit["data"], cachedAt=int(hit["at"]))
+
+        argv = self._base_argv("models", "--json")
+        attempts = []
+        code, stdout, stderr = 1, "", "未执行"
+        started = time.time()
+        for attempt in range(2):
+            attempt_at = time.time()
+            code, stdout, stderr = self._cli(argv, timeout=45)
+            attempts.append({"at": int(attempt_at), "code": code,
+                             "ms": int((time.time() - attempt_at) * 1000)})
+            if code == 0 and (stdout or "").strip():
+                break
+            if attempt == 0:
+                time.sleep(0.4)
+        elapsed = int((time.time() - started) * 1000)
+        reason = (stderr or stdout or "查询失败").strip()[:200]
+        self.session.models_last = {
+            "ok": False, "source": "cli", "code": code, "ms": elapsed,
+            "attempts": attempts, "error": reason, "at": int(time.time()),
+        }
+
+        if code == 0:
+            try:
+                data = json.loads(stdout or "{}")
+            except Exception:
+                data = None
+            if isinstance(data, dict):
+                rows = []
+                for row in data.get("models") or data.get("items") or []:
+                    if isinstance(row, str):
+                        rows.append({"id": row, "name": row, "selected": False})
+                    else:
+                        rows.append({"id": str(row.get("id") or row.get("name") or ""),
+                                     "name": str(row.get("name") or row.get("id") or ""),
+                                     "selected": bool(row.get("selected"))})
+                if rows:
+                    current = str(config.get("model") or "").strip()
+                    if current:
+                        names = {row["name"] for row in rows}
+                        mapped = next((row["name"] for row in rows if str(row["id"]) == current), "")
+                        if mapped and mapped != current and current not in names:
+                            config["model"] = mapped
+                            core.save_config(config)
+                            self.session.emit({"type": "snapshot", "data": self.session.snapshot()})
+                    self.session._learn_models([row["name"] for row in rows], "cli")
+                    payload = {"ok": True, "models": rows, "reasoning": data.get("reasoning") or ""}
+                    with _MODELS_LOCK:
+                        _MODELS_CACHE[key] = {"at": time.time(), "data": payload}
+                    return payload
+            reason = "CLI 返回的清单是空的或格式不认识"
+
+        # 回退 1：上次成功的清单
+        cached = list(self.session.config.get("models_cache") or [])
+        if cached:
+            core.KNOWN_MODELS = cached
+            self.session.models_last = dict(self.session.models_last or {},
+                                            ok=True, source="cache", error=reason)
+            return {
+                "ok": True,
+                "stale": True,
+                "models": [{"id": n, "name": n, "selected": False} for n in cached],
+                "error": reason,
+                "modelsLast": self.session.models_last,
+            }
+        # 回退 2：本地会话文件里 unknown model 的报错带着可用模型
+        harvested = core.harvest_models_from_sessions()
+        if harvested:
+            self.session._learn_models(harvested, "session-error")
+            self.session.models_last = dict(self.session.models_last or {},
+                                            ok=True, source="session-error", error=reason)
+            return {
+                "ok": True,
+                "stale": True,
+                "models": [{"id": n, "name": n, "selected": False} for n in harvested],
+                "error": reason,
+                "modelsLast": self.session.models_last,
+            }
+        return {"ok": False, "models": [], "error": reason,
+                "modelsLast": self.session.models_last}
         try:
             data = json.loads(stdout or "{}")
         except Exception:
             return {"ok": False, "error": "返回格式无法解析"}
-        rows = []
-        for row in data.get("models") or data.get("items") or []:
-            if isinstance(row, str):
-                rows.append({"id": row, "name": row, "selected": False})
-            else:
-                rows.append(
-                    {
-                        "id": str(row.get("id") or row.get("name") or ""),
-                        "name": str(row.get("name") or row.get("id") or ""),
-                        "selected": bool(row.get("selected")),
-                    }
-                )
-        config = self.session.config
-        current = str(config.get("model") or "").strip()
-        if current:
-            names = {row["name"] for row in rows}
-            mapped = next((row["name"] for row in rows if str(row["id"]) == current), "")
-            if mapped and mapped != current and current not in names:
-                config["model"] = mapped
-                core.save_config(config)
-                self.session.emit({"type": "snapshot", "data": self.session.snapshot()})
-        names = [row["name"] for row in rows if row.get("name")]
-        if names:
-            core.KNOWN_MODELS = names
-            if list(self.session.config.get("models_cache") or []) != names:
-                self.session.config["models_cache"] = names
-                core.save_config(self.session.config)
-        return {"ok": True, "models": rows, "reasoning": data.get("reasoning") or ""}
+        # 走到这里说明上面已经 return 过了（保留兜底，防止以后改动漏分支）
+        return {"ok": False, "models": [], "error": reason}
 
     def _doctor(self) -> dict:
         config = self.session.config
