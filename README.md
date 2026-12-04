@@ -124,9 +124,27 @@ CORS 只对 `/api/web/*` 回显 Origin，允许 `Content-Type`、`X-Doubao-Bridg
 Available models: 自动, 豆包 2.1 Lite, …, DeepSeek V4.1 Flash, …
 ```
 
-根因是官方页面的模型菜单给的是内部 `model_item_key`（`person-…` 这种 slug），桥接 0.1.15 起会原样透传成 `--model`，CLI 只认显示名。这条会**写进 config 持久化**，所以一条脏配置会让之后每条都失败——用浮条上的「模型」下拉（列表来自 `/api/web/models`）而不是官方模型菜单，就能避开。
+根因是官方页面的模型菜单给的是内部 `model_item_key`（`person-…` 这种 slug），CLI 只认显示名。**0.1.48 起这条路径已经堵死**：网页给的 key 不在 CLI 名单里就不再透传，服务端也不收，`--model` 只在名字确实存在时才拼。
 
 **浮条可以拖到任意位置。** 拖标题栏即可，位置存在 `localStorage['dbg.bridge.pos']`；拖过之后不再吸附官方输入框（否则会来回跳），同时把被藏起来的官方输入框还原，避免“框被拖走了、原地也没法打字”。双击标题栏复位，或在控制台 `localStorage.removeItem('dbg.bridge.pos')` 后刷新。
+
+## 模型下拉：只有默认、person-… 怎么办（0.1.48）
+
+下拉里那一列名字来自本机 CLI（`doubao models --json`）。三件事在 0.1.48 一起修了：
+
+- **以前只能选「默认」**：`models` 要连网页会话，经常失败，而 `/api/web/models` 失败时直接回空列表，前端就只剩「默认」。现在失败会把原因带出来，并**回退到上次成功的清单**（`config.models_cache`，成功即写），下拉照样能选，边框变黄、悬停写清原因。
+- **选「默认」不再等于什么也没做**：以前空值被当成“没传”，config 里的脏 slug 原地留着，于是继续报 `unknown model`。现在浮条发送会显式带 `model: ""`，服务端据此把 `config.model` 清空，`--model` 从此不出现。
+- **脏值不再伪装成模型**：config 里那个 `person-…` 会以红字、**不可选**的 `⚠ … · CLI 不认` 出现在下拉顶部，一眼就知道是谁把上一轮搞挂的；选「默认」或任意真模型即可。
+
+服务端另有两道闸：`person-` 开头的值、以及名单非空但不在名单里的名字，都不会变成 `--model`；被忽略的那次回执带 `modelIgnored`，浮条会提示“已忽略”。
+
+## 续等是什么，什么时候该点（0.1.48）
+
+一句话：**用同一个 runId 重新 `sessions wait`，把“云端在跑、本机断了没收尾”的那一轮接回来**，不重发、不会跑两遍。
+
+- 典型触发是 `terminated`（SSE 断连）或本地进程超时退出，但云端那一轮还在继续。这时页面会一直转圈，重发就等于让同一件事跑第二次。
+- 0.1.48 起只要手里还有 `conversationId + runId`，chip 行就常驻一颗「续等 12ab34」（跑动中隐藏），不用等它“卡住”才出现；红条里那颗还在，功能一样。
+- **App / 官方页面自己发起的 run 不需要它**：那条流是官方前端自己收的，本机只是看客。只有“本机接管发出去、然后本机断了”的那一轮才需要续等。
 
 ## 会话：不许发错、不许偷偷发
 
@@ -280,7 +298,7 @@ python3 tests/run_tests.py     # 唯一推荐跑法（临时 XDG 沙箱，不碰
 
 ```bash
 curl -s http://127.0.0.1:8989/api/web/ping
-# {"version":"0.1.46","script":"0.1.46", ...}
+# {"version":"0.1.48","script":"0.1.48", ...}
 ```
 
 `version` 是服务端，`script` 是它当前会下发的 `bridge.user.js`。两个都旧 → 没重启；`version` 新 `script` 旧 → 仓库里 js 没跟上。页面侧看浮条右上角 `js x.y.z`，或控制台 `window.__DBG_BRIDGE_VER__`。Tampermonkey 装的脚本不会自己更新，必须重新打开 `/api/web/userscript?t=<token>` 覆盖安装。

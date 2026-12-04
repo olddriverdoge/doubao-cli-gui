@@ -53,7 +53,7 @@ def _bare_session(auto_approve=("*",)):
 
 class ApprovalStatusCase(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.47")
+        self.assertEqual(core.VERSION, "0.1.48")
 
     def test_auto_approve_returns_to_running(self) -> None:
         """自动批准后 status 必须是 running，否则前端整轮显示「待审批」。"""

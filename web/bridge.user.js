@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.47
+// @version      0.1.48
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.47';
+  var SCRIPT_VERSION = '0.1.48';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -405,6 +405,14 @@
 
   // 0.1.29：接管失败绝不回退官方。回退等于同一条消息在云端又跑一遍，
   // 会话、计费、历史全是双重，风险比「这条没发出去」高得多。
+  // 0.1.48：只认 CLI 的模型名。网页给的内部 key（person-…）和不在清单里的名字
+  // 一律不传给本机，否则 CLI 直接 unknown model，整条消息作废。
+  function modelKnown(name) {
+    var v = String(name || '');
+    if (!v) return false;
+    return S.models.some(function (m) { return String(m.name) === v; });
+  }
+
   function failSend(reason, text) {
     S.lastError = String(reason || '发送失败');
     S.lastText = String(text || '');
@@ -435,7 +443,12 @@
       openCidPicker();
       return emptyStream();
     }
-    if (p.modelKey && !/^\d+$/.test(p.modelKey)) payload.model = p.modelKey;
+    // 0.1.48：网页模型菜单给的是内部 key（person-…），以前原样透传 →
+    // CLI unknown model → 这条彻底作废。只放行 CLI 名单里的显示名。
+    if (p.modelKey && !/^\d+$/.test(p.modelKey)) {
+      if (modelKnown(p.modelKey)) payload.model = p.modelKey;
+      else toast('网页选的模型「' + String(p.modelKey).slice(0, 24) + '」本机 CLI 不认，已按浮条上的模型发', 'warn');
+    }
 
     takeoverPending = true;
     toast('接管中：' + p.text.slice(0, 30));
@@ -864,6 +877,10 @@
           '<option value="always_allow">全放行</option></select></span>',
         '<span class="dbg-chip"><button data-act="fresh">新建</button></span>',
         '<span class="dbg-chip" data-stop-chip style="display:none"><button data-act="stop">■ 停止</button></span>',
+        // 0.1.48：续等以前只在「卡住」时才冒出来，用户根本没见过。
+        // 只要有 runId 就常驻这一颗，说明白它是干嘛的。
+        '<span class="dbg-chip" data-resume-chip style="display:none"><button data-act="resume" '
+          + 'title="本机进程断了、但云端这一轮还在跑：用同一个 run 把它接回来（不会重发、不会跑两遍）">续等</button></span>',
         '<span class="dbg-chip"><button data-act="drawer">更多</button></span>',
         '<span class="dbg-chip"><button data-act="mode" title="点一下在「接管中」和「探针」之间切换">接管中</button></span>',
       '</div>',
@@ -1133,7 +1150,8 @@
       if (S.config.mode) body.mode = S.config.mode;
       if (S.config.workspace) body.workspace = S.config.workspace;
       if (S.config.permission) body.permission = S.config.permission;
-      if (S.config.model) body.model = S.config.model;
+      // 0.1.48：空串表示「默认」，必须显式带上，服务端才知道要清掉旧的脏模型
+      body.model = S.config.model || '';
       if (S.config.timeout) body.timeout = S.config.timeout;
     }
     if (S.forceNext) { body.force = true; S.forceNext = false; }
@@ -1274,7 +1292,11 @@
   function loadModels() {
     if (S.models.length) return;
     rpc('/api/web/models').then(function (r) {
-      if (r && r.ok) { S.models = r.models || []; paint(); }
+      if (!r) return;
+      S.models = r.models || [];
+      S.modelsStale = !!r.stale;
+      S.modelsError = r.ok ? (r.stale ? 'CLI 查询失败，用的是上次缓存的清单' : '') : String(r.error || '拿不到模型清单');
+      paint();
     }).catch(function () {});
   }
 
@@ -1428,23 +1450,46 @@
     var modelSel = dock.querySelector('select[data-k="model"]');
     if (modelSel) {
       var current = cfg.model || '';
-      var msig = S.models.map(function (m) { return m.name; }).join(',') + '|' + current;
+      var msig = S.models.map(function (m) { return m.name; }).join(',') + '|' + current + '|' + S.models.length;
       if (modelSel.__sig !== msig) {
         modelSel.__sig = msig;
         modelSel.innerHTML = '';
-        modelSel.appendChild(opt('', '默认', current));
+        modelSel.appendChild(opt('', S.models.length ? '默认（CLI 自带）' : '默认', current));
         S.models.forEach(function (m) {
           modelSel.appendChild(opt(m.name, String(m.name).slice(0, 12), current));
         });
         if (current && !S.models.some(function (m) { return m.name === current; })) {
-          modelSel.appendChild(opt(current, String(current).slice(0, 12), current));
+          // 0.1.48：以前这里把脏值也塞成可选项，看着像「有一个叫 person-… 的模型」。
+          // 现在标成不可选的红字项，让人一眼知道是它把上一轮搞挂的，选「默认」即可清掉。
+          var bad = opt(current, '⚠ ' + String(current).slice(0, 14) + ' · CLI 不认', current);
+          bad.disabled = true;
+          bad.title = '这是豆包网页的内部模型标识，CLI 不认识。选「默认」或换成下面任意一个。';
+          modelSel.appendChild(bad);
+        }
+        if (!S.models.length) {
+          var none = opt('__none', '（模型清单没拿到）', current);
+          none.disabled = true;
+          none.title = S.modelsError || '';
+          modelSel.appendChild(none);
         }
       }
+      modelSel.title = S.modelsError || (S.models.length ? '模型来自本机 CLI（doubao models）' : '模型清单暂时没拿到');
+      modelSel.style.borderColor = S.modelsError ? 'rgba(191,135,0,.6)' : '';
     }
 
     // 0.1.41：只要这一轮在跑（不管是谁发起的），停止就得一直摆在明面上
+    var live = !!(d && (d.status === 'running' || d.status === 'approval'));
     var stopChip = dock.querySelector('[data-stop-chip]');
-    if (stopChip) stopChip.style.display = (d && (d.status === 'running' || d.status === 'approval')) ? '' : 'none';
+    if (stopChip) stopChip.style.display = live ? '' : 'none';
+
+    // 0.1.48：跑着的时候不用续等（它就是在跑），停下且有 runId 才露出来
+    var resumeChip = dock.querySelector('[data-resume-chip]');
+    if (resumeChip) {
+      var canResume = !!(d && d.canResume && !live);
+      resumeChip.style.display = canResume ? '' : 'none';
+      var rb = resumeChip.querySelector('button');
+      if (rb) rb.textContent = canResume ? '续等 ' + String(d.runId || '').slice(-6) : '续等';
+    }
 
     // 新建 chip 高亮
     var freshChip = dock.querySelector('[data-act="fresh"]');

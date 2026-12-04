@@ -501,6 +501,21 @@ class Handler(BaseHTTPRequestHandler):
                     "actualCid": session.conversation_id,
                 }
         changed = False
+        model_ignored = ""
+        if "model" in payload:
+            raw_model = payload.get("model")
+            raw_model = "" if raw_model is None else str(raw_model).strip()
+            if not raw_model:
+                # 显式选「默认」：把 config 里那条脏模型清掉，否则会一直沿用旧值
+                if self.session.config.get("model"):
+                    self.session.config["model"] = ""
+                    changed = True
+            elif raw_model.isdigit() or raw_model.lower().startswith("person"):
+                model_ignored = "网页模型的内部标识（%s）CLI 不认，已忽略" % raw_model[:40]
+                payload = dict(payload, model=None)
+            elif core.KNOWN_MODELS and raw_model not in core.KNOWN_MODELS:
+                model_ignored = "本机没有模型「%s」，已忽略这一项" % raw_model[:40]
+                payload = dict(payload, model=None)
         model_value = payload.get("model")
         if isinstance(model_value, str) and model_value.strip().isdigit():
             # 网页传的是模型序号而不是名字，CLI 只认名字，宁可不传
@@ -527,6 +542,7 @@ class Handler(BaseHTTPRequestHandler):
         return {
             "ok": True,
             "accepted": True,
+            "modelIgnored": model_ignored,
             "conversationId": snap["conversationId"],
             "runId": snap["runId"],
             "status": snap["status"],
@@ -552,9 +568,15 @@ class Handler(BaseHTTPRequestHandler):
     def _web_models(self) -> dict:
         data = self._list_models()
         if not data.get("ok"):
-            return data
+            # 0.1.48：以前这里直接回 {"ok": False}，前端只拿到空列表 →
+            # 下拉永远只剩「默认」，看上去像「模型选择坏了」。原因必须带出去。
+            return {"ok": False, "models": [], "error": str(data.get("error") or "查询失败")[:200]}
         rows = [{"id": str(item.get("id") or ""), "name": str(item.get("name") or "")} for item in data.get("models") or []]
-        return {"ok": True, "models": rows}
+        out = {"ok": True, "models": rows}
+        if data.get("stale"):
+            out["stale"] = True
+            out["error"] = str(data.get("error") or "")[:200]
+        return out
 
     def _web_switch(self, payload: dict) -> dict:
         cid = str(payload.get("conversationId") or "").strip()
@@ -709,6 +731,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
             )
         elif path == "/api/web/resume":
+            # 0.1.48：手动点「续等」就是手动，别把 payload 当 auto 传进去
             self._json(self.session.resume())
         elif path == "/api/web/config":
             self._json(self._web_config(payload))
@@ -1139,6 +1162,17 @@ class Handler(BaseHTTPRequestHandler):
     def _list_models(self) -> dict:
         code, stdout, stderr = self._cli(self._base_argv("models", "--json"))
         if code != 0:
+            # 0.1.48：CLI 的 models 依赖网页会话/CDP，拿不到是常事。
+            # 这时用上次成功的清单（config 里的 models_cache），别让下拉只剩「默认」。
+            cached = list(self.session.config.get("models_cache") or [])
+            if cached:
+                core.KNOWN_MODELS = cached
+                return {
+                    "ok": True,
+                    "stale": True,
+                    "models": [{"id": n, "name": n, "selected": False} for n in cached],
+                    "error": (stderr or stdout or "查询失败").strip()[:200],
+                }
             return {"ok": False, "error": (stderr or stdout or "查询失败").strip()[:200]}
         try:
             data = json.loads(stdout or "{}")
@@ -1165,6 +1199,12 @@ class Handler(BaseHTTPRequestHandler):
                 config["model"] = mapped
                 core.save_config(config)
                 self.session.emit({"type": "snapshot", "data": self.session.snapshot()})
+        names = [row["name"] for row in rows if row.get("name")]
+        if names:
+            core.KNOWN_MODELS = names
+            if list(self.session.config.get("models_cache") or []) != names:
+                self.session.config["models_cache"] = names
+                core.save_config(self.session.config)
         return {"ok": True, "models": rows, "reasoning": data.get("reasoning") or ""}
 
     def _doctor(self) -> dict:

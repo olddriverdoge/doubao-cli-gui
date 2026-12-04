@@ -33,7 +33,7 @@ class StartPrintsBookmarkCase(unittest.TestCase):
         return proc.stdout + proc.stderr
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.47")
+        self.assertEqual(core.VERSION, "0.1.48")
 
     def test_bridge_prints_ready_bookmark(self) -> None:
         out = self.run_script("bridge")
@@ -58,7 +58,7 @@ class StartPrintsBookmarkCase(unittest.TestCase):
 
     def test_bridge_js_version(self) -> None:
         js = open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
-        self.assertIn("var SCRIPT_VERSION = '0.1.47';", js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.48';", js)
 
 
 if __name__ == "__main__":

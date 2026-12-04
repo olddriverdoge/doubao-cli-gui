@@ -29,7 +29,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.47"
+VERSION = "0.1.48"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -259,8 +259,17 @@ class Runner:
     def _model_flags(self) -> List[str]:
         flags: List[str] = []
         model = str(self.config.get("model") or "").strip()
-        if model and not model.isdigit():
-            # 网页那侧传的是模型序号（0/1/...），不是 CLI 认的模型名，别拼进去
+        # 0.1.48：三种值一律不当模型名用——
+        #   纯数字：网页给的是序号；
+        #   person-… ：豆包网页内部的 model_item_key（CLI 会 unknown model）；
+        #   已知清单非空且不在清单里：也不认，交给 CLI 用默认。
+        if model and model.isdigit():
+            model = ""
+        elif model.lower().startswith("person-") or model.lower().startswith("person_"):
+            model = ""
+        elif KNOWN_MODELS and model not in KNOWN_MODELS:
+            model = ""
+        if model:
             flags += ["--model", model]
         reasoning = str(self.config.get("reasoning") or "").strip()
         if reasoning in REASONING_LEVELS:
@@ -793,6 +802,10 @@ def read_conversation(config: dict, conversation_id: str, limit: int = 60) -> Op
         )
     return messages
 
+
+# 0.1.48：CLI 认可的模型名清单，由 server 的 /api/web/models 成功后回填。
+# 非空时 _model_flags 只认清单里的名字，避免把网页内部 slug 当模型名传下去。
+KNOWN_MODELS: List[str] = []
 
 AUTO_RESUME_LIMIT = 3
 # 0.1.26：running 超过这么久没有新输出，就允许网页的新消息强制接管
