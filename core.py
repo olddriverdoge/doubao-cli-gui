@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.50"
+VERSION = "0.1.51"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -1247,7 +1247,13 @@ class Session:
         if self.clear_stale():
             return None
         idle_for = time.time() - float(getattr(self, "last_activity", 0) or 0)
-        can_take = force or (self.status == "approval") or (supersede and idle_for >= SUPERSEDE_IDLE)
+        # 0.1.51：不再因为「90 秒没输出」就顶掉正在跑的一轮。
+        # agent 多轮里一次工具调用/长思考安静几分钟很正常，按 idle 抢占会把
+        # 正常的 agent 工作流直接砍断。现在只有两种情况允许接管：
+        #   1) 卡在审批（进程在等 [y/N]，不结束也不会自己往下走）；
+        #   2) 用户显式 force（浮条上的「强制接管」）。
+        # 其余情况如实回 busy，让页面给「等它跑完 / 点停止」两个选择。
+        can_take = force or (self.status == "approval")
         if not can_take:
             return {
                 "ok": False,
@@ -1256,7 +1262,7 @@ class Session:
                 "hint": "上一轮 %.0fs 前还有输出，等它跑完，或在浮动条点停止后再发。" % idle_for,
                 "idleFor": round(idle_for, 1),
             }
-        why = "卡在审批" if self.status == "approval" else "长时间没动静"
+        why = "卡在审批" if self.status == "approval" else "用户强制接管"
         self.runner.abandon()
         self.status = "idle"
         self.phase = "空闲"

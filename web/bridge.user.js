@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.50
+// @version      0.1.51
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.50';
+  var SCRIPT_VERSION = '0.1.51';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -133,6 +133,16 @@
     if (!u || u.indexOf('127.0.0.1') >= 0 || u.indexOf('/api/web/') >= 0) return false;
     return /[\/_\-](stop|cancel|abort|interrupt)([\/_\-.?]|$)/i.test(u);
   }
+  // 0.1.51：判断这个停止请求是不是冲着「当前会话」来的。
+  // 不带会话信息的、或带了并且就是当前 cid 的，才认；别的客户端/别的会话一律不认。
+  function stopTargetsCurrent(body, url) {
+    var cid = cidFromUrl() || lockedCid() || '';
+    var text = String(body || '') + ' ' + String(url || '');
+    if (!cid) return !/[0-9]{8,}/.test(text);   // 认不出当前会话时，只有「不带任何 id」的才认
+    if (String(text).indexOf(cid) >= 0) return true;
+    return !/[0-9]{8,}/.test(text);             // 带了别的会话号 → 不是停这一轮
+  }
+
   function localStop() {
     var at = Date.now();
     if (localStop.at && at - localStop.at < 2000) return;   // 连点去抖
@@ -341,10 +351,14 @@
         start: function (c) {
           var enc = new TextEncoder();
           var live = setInterval(function () { c.enqueue(enc.encode(': bridge-alive\n\n')); }, 8000);
+          // 0.1.51：以前写死 10 分钟。timeout 配到 1800 秒时，流先断，页面会以为
+          // 「这轮失败了」并自己重发/刷新状态——agent 长任务就断在半路。
+          // 现在按实际 timeout 再留 60 秒余量，最长 1 小时。
+          var cap = Math.min(3600000, Math.max(600000, (Number((S.config || {}).timeout) || 600) * 1000 + 60000));
           setTimeout(function () {
             clearInterval(live);
             try { c.close(); } catch (e) {}
-          }, 600000);
+          }, cap);
           c.enqueue(enc.encode(': bridge\n\n'));
         }
       });
@@ -558,7 +572,9 @@
       var hit = method !== 'GET' && matchSend(url);
       var watch = hit || /\/api\//.test(url);
 
-      if (method !== 'GET' && mode() === 'bridge' && isStop(url)) localStop();
+      // 0.1.51：只有「停的是当前这个会话」才顺手停本地。以前只要 URL 里带
+      // stop/cancel/abort 就停，页面自己取消别的任务时会把本机 agent 这一轮砍断。
+      if (method !== 'GET' && mode() === 'bridge' && isStop(url) && stopTargetsCurrent(rawBody, url)) localStop();
 
       if (hit && rawBody && !cidFromUrl()) {
         var seen = parseSendBody(rawBody);
@@ -1873,6 +1889,12 @@
       window.addEventListener('hashchange', onLocationChanged);
     } catch (e) {}
   })();
+
+  // 0.1.51：手机切后台会把定时器节流到分钟级，30 秒的实例存活窗口一下就过期，
+  // 回来点发送会吃 inst-not-live。回到前台立刻 ping 一次（服务端也把窗口放宽到 120 秒）。
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) { try { poll(); } catch (e) {} }
+  });
 
   function boot() {
     if (!document.body) { setTimeout(boot, 300); return; }

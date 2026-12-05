@@ -79,12 +79,15 @@ class SupersedeCase(unittest.TestCase):
         self.assertIn("idleFor", blocked)
         self.assertFalse(self.session.runner.abandoned)
 
-    def test_stale_turn_superseded(self) -> None:
+    def test_idle_running_turn_is_not_superseded(self) -> None:
+        """0.1.51 起：跑着的一轮再久没输出也不自动顶掉（agent 多轮会安静好几分钟）。"""
         self.session.status = "running"
         self.session.last_activity = time.time() - core.SUPERSEDE_IDLE - 5
         self.session.runner = FakeRunner(True)
-        self.assertIsNone(self.session.supersede_if_stuck(supersede=True))
-        self.assertTrue(self.session.runner.abandoned)
+        blocked = self.session.supersede_if_stuck(supersede=True)
+        self.assertIsNotNone(blocked)
+        self.assertTrue(blocked.get("busy"))
+        self.assertFalse(self.session.runner.abandoned)
 
     def test_force_wins(self) -> None:
         self.session.status = "running"
@@ -113,8 +116,8 @@ class ScriptCase(unittest.TestCase):
             self.text = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.50")
-        self.assertIn("// @version      0.1.50", self.text)
+        self.assertEqual(core.VERSION, "0.1.51")
+        self.assertIn("// @version      0.1.51", self.text)
 
     def test_force_retry(self) -> None:
         self.assertIn("function postSend(payload, retried)", self.text)

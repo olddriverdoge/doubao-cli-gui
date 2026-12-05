@@ -159,7 +159,7 @@ def _script_version() -> str:
 SEND_SOURCE_HEADER = "X-Doubao-Bridge-Source"
 SEND_INST_HEADER = "X-Doubao-Bridge-Inst"
 SEND_SOURCE_VALUE = "userscript"
-INST_TTL = 30.0
+INST_TTL = 120.0
 LIVE_INST = {}
 LIVE_INST_LOCK = threading.Lock()
 SEND_AUDIT = collections.deque(maxlen=50)
@@ -467,7 +467,11 @@ class Handler(BaseHTTPRequestHandler):
         session = self.session
         # 0.1.35：上一轮还在跑（页面自己重发、或两份脚本交替重试）时，
         # 同一句话不再起第二个任务——否则会话里会出现两遍相同的内容。
-        if (text == _LAST_ACCEPT["text"] and time.time() - _LAST_ACCEPT["at"] <= 120.0
+        # 0.1.51：窗口从 120 秒收到 15 秒，且 force 时放行。
+        # 这一条只为挡「页面没拿到流后的自动重发」，不该长到能吃掉 agent 多轮里
+        # 反复出现的短指令（「继续」「再试一次」）。
+        if (text == _LAST_ACCEPT["text"] and time.time() - _LAST_ACCEPT["at"] <= 15.0
+                and not payload.get("force")
                 and session.status in ("running", "approval", "stalled")):
             return {
                 "ok": False,
