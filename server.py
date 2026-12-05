@@ -33,35 +33,8 @@ import login_qr
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 
-_LAST_SEND = {"text": "", "cid": "", "inst": "", "at": 0.0}
-# 0.1.35：真正跑起来的那一句。同一句话在任务还没收尾时再来一次，直接丢掉。
-_LAST_ACCEPT = {"text": "", "cid": "", "at": 0.0}
-DUP_SEND_WINDOW = 6.0
-
-
-def _dup_send(text: str, cid, inst) -> dict:
-    """0.1.31：同一条消息被两份脚本各发一遍时，只放行第一份。
-
-    两份注入（油猴旧脚本 + 书签新脚本）会各自拦一次 fetch，消息就会在本会和
-    另一个会话里各出现一次。判据是「同一句话、6 秒内、来自不同的脚本实例」，
-    同一个实例重试不受影响，用户自己连发两次同样的字也不受影响。
-    """
-    now = time.time()
-    key_inst = str(inst or "")
-    key_cid = str(cid or "")
-    hit = (text == _LAST_SEND["text"] and now - _LAST_SEND["at"] <= DUP_SEND_WINDOW
-           and key_inst != _LAST_SEND["inst"])
-    last_cid = _LAST_SEND["cid"]
-    _LAST_SEND.update({"text": text, "cid": key_cid, "inst": key_inst, "at": now})
-    if not hit:
-        return None
-    return {
-        "ok": False,
-        "duplicate": True,
-        "error": "同一条消息已经发过一次了，这次丢弃",
-        "hint": "页面上可能同时跑着两份桥接脚本：刷新页面，只保留一种注入方式",
-        "lastCid": last_cid,
-    }
+# 0.1.52：同文去重 / 同文拒发全部删除。每一条用户点发送的消息都只执行一次，
+# 要不要再发由人决定，机器不拿文本相等去打断 agent 多轮。
 
 
 SIBLINGS: list = []
@@ -440,15 +413,11 @@ class Handler(BaseHTTPRequestHandler):
                 "error": "请求没带页面实例 id，已拒发",
                 "hint": "刷新页面重新注入脚本（旧脚本不带实例 id）",
             }
+        # 0.1.52：页面心跳只当遥测，不再当「能不能发」的门槛。
+        # 这一轮活没活由 CLI 自己判断（进程 + sessions status），GUI 只是辅助；
+        # 手机锁屏导致定时器被节流，不该反过来把发送卡死。
         if not _inst_alive(inst):
-            _audit_send("rejected", "inst-not-live", payload)
-            return {
-                "_status": 409,
-                "ok": False,
-                "rejected": "inst-not-live",
-                "error": "页面脚本不在线，已拒发",
-                "hint": "页面没在轮询本机桥接（刷新页面或重新注入），这条不会替你提交",
-            }
+            _audit_send("inst-stale", "inst-not-live", payload)
         if not _take_intent(payload.get("intent"), inst):
             _audit_send("rejected", "no-intent", payload)
             return {
@@ -461,28 +430,11 @@ class Handler(BaseHTTPRequestHandler):
         text = str(payload.get("text") or "").strip()
         if not text:
             return {"ok": False, "error": "消息不能为空"}
-        dup = _dup_send(text, payload.get("conversationId"), payload.get("inst"))
-        if dup is not None:
-            return dup
+        # 0.1.52：不再做「同文去重」。每一条用户点发送的消息都只执行一次，
+        # 该不该再发一次由人决定；机器不该拿文本相等去替 agent 做决定。
         session = self.session
-        # 0.1.35：上一轮还在跑（页面自己重发、或两份脚本交替重试）时，
-        # 同一句话不再起第二个任务——否则会话里会出现两遍相同的内容。
-        # 0.1.51：窗口从 120 秒收到 15 秒，且 force 时放行。
-        # 这一条只为挡「页面没拿到流后的自动重发」，不该长到能吃掉 agent 多轮里
-        # 反复出现的短指令（「继续」「再试一次」）。
-        if (text == _LAST_ACCEPT["text"] and time.time() - _LAST_ACCEPT["at"] <= 15.0
-                and not payload.get("force")
-                and session.status in ("running", "approval", "stalled")):
-            return {
-                "ok": False,
-                "duplicate": True,
-                "error": "这一轮还在跑，同一句话不重复发",
-                "hint": "页面可能因为没拿到流而自动重发了同一条；等这一轮收尾再发",
-            }
-        # 0.1.26：僵尸状态直接清；真的卡在审批/长时间没动静就接管，真在跑就拒绝
-        blocked = session.supersede_if_stuck(bool(payload.get("supersede")), bool(payload.get("force")))
-        if blocked is not None:
-            return blocked
+        # 0.1.52：上一轮是否可被接管，只由 session.send() 里的 supersede_if_stuck 判定，
+        # 这里不再重复判一次（两处判定容易互相矛盾）。
         if payload.get("fresh"):
             # 页面开了新会话：chat 会话不能接 work 任务（CLI 会报 requires --mode work）
             session.new_session()
@@ -500,7 +452,7 @@ class Handler(BaseHTTPRequestHandler):
         if cid and cid != session.conversation_id:
             # 0.1.41：这里不探测云端。探测会把「有任务在跑」写进本地状态，
             # 接下来这条就发不出去了；接管发送自己会用 supersede 处理上一轮。
-            switched = session.switch(cid, probe=False)
+            switched = session.switch(cid, probe=False, open_cli=False)
             if not switched.get("ok"):
                 return switched
             # 0.1.27：页面说在 A 会话，本地就必须真的是 A，差一个字符都不发
@@ -531,8 +483,12 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(model_value, str) and model_value.strip().isdigit():
             # 网页传的是模型序号而不是名字，CLI 只认名字，宁可不传
             model_value = None
+        # 0.1.52：页面的 mode（work/chat）只对这一条生效，不写进 config。
+        # 以前页面一换模式就把 CLI 配置改了，连带影响 agent 下一轮，属于前端干扰后端。
+        mode_saved = session.config.get("mode")
+        mode_temp = str(payload.get("mode") or "").strip()
         for key, value in (
-            ("mode", payload.get("mode")),
+            ("mode", None),   # 单独处理，见下
             ("workspace", payload.get("workspace")),
             ("permission", payload.get("permission")),
             ("model", model_value),
@@ -544,10 +500,16 @@ class Handler(BaseHTTPRequestHandler):
             changed = True
         if changed:
             core.save_config(session.config)
-        result = session.send(text, supersede=bool(payload.get("supersede")), force=bool(payload.get("force")))
+        if mode_temp in ("work", "chat", "goal"):
+            session.config["mode"] = mode_temp
+        try:
+            result = session.send(text, supersede=bool(payload.get("supersede")), force=bool(payload.get("force")))
+        finally:
+            if mode_temp in ("work", "chat", "goal") and session.config.get("mode") != mode_saved:
+                session.config["mode"] = mode_saved
+                core.save_config(session.config)
         if not result.get("ok"):
             return result
-        _LAST_ACCEPT.update({"text": text, "cid": session.conversation_id, "at": time.time()})
         _audit_send("accepted", "userscript", payload)
         snap = session.bridge_state()
         return {
@@ -598,7 +560,9 @@ class Handler(BaseHTTPRequestHandler):
         cid = str(payload.get("conversationId") or "").strip()
         if not cid:
             return {"ok": False, "error": "缺少会话 ID"}
-        return self.session.switch(cid)
+        # 0.1.52：GUI 只是辅助，别去改 CLI 的「当前会话」，
+        # 否则 App 在同会话里发起的任务会被云端派到本机 local runtime。
+        return self.session.switch(cid, probe=True, open_cli=False)
 
     def _web_token_denied(self) -> None:
         """token 不对时别甩一行裸文本：浏览器里直接给一张照着做就能好的说明页。"""
@@ -1147,6 +1111,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _list_sessions(self, limit: int = 20, archived: bool = False) -> dict:
         limit = max(1, min(int(limit or 20), 100))
+        # 0.1.52：会话下拉是「展示」，不该在 agent 跑的时候反复起 CLI 进程。
+        now = time.time()
+        cached = getattr(self, "_sessions_cache", None)
+        if cached and now - cached["at"] < 15.0:
+            return {"ok": True, "sessions": cached["rows"], "cached": True}
+        if getattr(self.session, "status", "idle") in ("running", "approval"):
+            if cached:
+                return {"ok": True, "sessions": cached["rows"], "cached": True, "deferred": True}
+            return {"ok": False, "error": "任务进行中，暂不查询会话列表", "deferred": True}
         args = ["sessions", "list", "--limit", str(limit)]
         if archived:
             args.append("--archived")
@@ -1169,6 +1142,7 @@ class Handler(BaseHTTPRequestHandler):
                     "archived": row.get("archived") is True,
                 }
             )
+        self._sessions_cache = {"at": time.time(), "rows": rows}
         return {
             "ok": True,
             "sessions": rows,
@@ -1195,6 +1169,24 @@ class Handler(BaseHTTPRequestHandler):
             hit = _MODELS_CACHE.get(key)
         if hit and not force and (now - float(hit.get("at") or 0)) < _MODELS_CACHE_TTL:
             return dict(hit["data"], cachedAt=int(hit["at"]))
+
+        if getattr(self.session, "status", "idle") in ("running", "approval"):
+            # 0.1.52：agent 正在跑就别再起一个 CLI 去问模型，避免抢登录态/配置锁
+            cached = list(config.get("models_cache") or [])
+            if cached:
+                core.KNOWN_MODELS = cached
+                self.session.models_last = {"ok": True, "source": "cache-deferred",
+                                            "count": len(cached), "at": int(time.time()),
+                                            "error": "任务进行中，暂不查询 CLI"}
+                return {"ok": True, "stale": True,
+                        "models": [{"id": n, "name": n, "selected": False} for n in cached],
+                        "error": "任务进行中，暂不查询 CLI",
+                        "modelsLast": self.session.models_last}
+            # 没有缓存也不去起进程：这一轮优先
+            self.session.models_last = {"ok": False, "source": "deferred", "at": int(time.time()),
+                                        "error": "任务进行中，暂不查询 CLI"}
+            return {"ok": False, "models": [], "error": "任务进行中，暂不查询 CLI",
+                    "modelsLast": self.session.models_last}
 
         argv = self._base_argv("models", "--json")
         attempts = []

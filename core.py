@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.51"
+VERSION = "0.1.52"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -1082,7 +1082,7 @@ class Session:
             self.cloud_only = False
             return
         now = time.time()
-        if now - self._cloud_watch_at < 3.0:
+        if now - self._cloud_watch_at < 10.0:
             return
         self._cloud_watch_at = now
         payload = self._cloud_status(self.run_id)
@@ -1252,8 +1252,9 @@ class Session:
         # 正常的 agent 工作流直接砍断。现在只有两种情况允许接管：
         #   1) 卡在审批（进程在等 [y/N]，不结束也不会自己往下走）；
         #   2) 用户显式 force（浮条上的「强制接管」）。
-        # 其余情况如实回 busy，让页面给「等它跑完 / 点停止」两个选择。
-        can_take = force or (self.status == "approval")
+        # 0.1.52：卡在审批也不再自动顶掉——那是 CLI 真在等人点允许，
+        # 页面发新消息就把它杀掉等于替人做决定。要跳过就点「强制接管」或「停止」。
+        can_take = force
         if not can_take:
             return {
                 "ok": False,
@@ -1262,7 +1263,7 @@ class Session:
                 "hint": "上一轮 %.0fs 前还有输出，等它跑完，或在浮动条点停止后再发。" % idle_for,
                 "idleFor": round(idle_for, 1),
             }
-        why = "卡在审批" if self.status == "approval" else "用户强制接管"
+        why = "用户强制接管"
         self.runner.abandon()
         self.status = "idle"
         self.phase = "空闲"
@@ -1401,6 +1402,13 @@ class Session:
         """
         if self.status in ("running", "approval"):
             return {}
+        # 0.1.52：浏览器每次进会话都会 attach，别每次都起一个 CLI 去问云端；
+        # 同一会话 8 秒内只问一次。
+        now = time.time()
+        if getattr(self, "_adopt_cid", "") == self.conversation_id and now - getattr(self, "_adopt_at", 0.0) < 8.0:
+            return {}
+        self._adopt_cid = self.conversation_id
+        self._adopt_at = now
         payload = self._cloud_latest_run()
         if not payload:
             return {}

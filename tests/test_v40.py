@@ -68,9 +68,9 @@ class SendSourceCase(unittest.TestCase):
 
     # -- 代码层断言
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.51")
+        self.assertEqual(core.VERSION, "0.1.52")
         js = open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
-        self.assertIn("var SCRIPT_VERSION = '0.1.51';", js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.52';", js)
         self.assertIn("var SEND_SOURCE = 'userscript';", js)
         self.assertIn("headers['X-Doubao-Bridge-Source'] = SEND_SOURCE;", js)
 
@@ -83,14 +83,14 @@ class SendSourceCase(unittest.TestCase):
         self.assertIn("不是页面脚本", payload["error"])
         self.assertEqual(self.session.status, "idle")
 
-    # -- 有来源头但实例不在线：拒发
-    def test_dead_inst_rejected(self) -> None:
-        status, payload = self.call("/api/web/send", {"text": "偷偷发一句", "inst": "ghost"},
+    # -- 实例心跳过期只记遥测，不再拒发（0.1.52）
+    def test_stale_inst_is_not_a_gate(self) -> None:
+        status, payload = self.call("/api/web/send", {"text": "仍然要发", "inst": "ghost"},
                                     headers={"X-Doubao-Bridge-Source": "userscript",
                                              "X-Doubao-Bridge-Inst": "ghost"})
-        self.assertEqual(status, 409)
-        self.assertEqual(payload["rejected"], "inst-not-live")
-        self.assertEqual(self.session.status, "idle")
+        self.assertNotEqual(status, 409)
+        self.assertNotEqual(payload.get("rejected"), "inst-not-live")
+        self.session.status = "idle"
 
     # -- 只有页面脚本先心跳、再发送才放行
     def test_live_inst_allowed(self) -> None:

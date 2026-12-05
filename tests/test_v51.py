@@ -25,7 +25,7 @@ class SupersedeCase(unittest.TestCase):
         self.session = core.Session(_cfg(core.CONFIG_DIR), lambda event: None)
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.51")
+        self.assertEqual(core.VERSION, "0.1.52")
 
     def test_running_never_taken_by_idle(self) -> None:
         self.session.status = "running"
@@ -36,10 +36,11 @@ class SupersedeCase(unittest.TestCase):
         self.assertTrue(blocked["busy"])
         self.assertEqual(self.session.status, "running")
 
-    def test_approval_still_taken(self) -> None:
+    def test_approval_requires_force(self) -> None:
         self.session.status = "approval"
         self.session.runner = _Runner(True)
-        self.assertIsNone(self.session.supersede_if_stuck(supersede=True))
+        self.assertIsNotNone(self.session.supersede_if_stuck(supersede=True))
+        self.assertIsNone(self.session.supersede_if_stuck(True, True))
 
     def test_force_still_taken(self) -> None:
         self.session.status = "running"
@@ -65,13 +66,16 @@ class _Runner:
 
 class GateCase(unittest.TestCase):
     def test_instance_ttl_widened(self) -> None:
-        # 手机锁屏后定时器会被节流，30 秒窗口太窄，一回来就 inst-not-live
         self.assertGreaterEqual(server.INST_TTL, 120.0)
 
-    def test_same_text_window_shortened(self) -> None:
+    def test_instance_heartbeat_is_not_a_gate(self) -> None:
         src = io.open(os.path.join(ROOT, "server.py"), encoding="utf-8").read()
-        self.assertIn('time.time() - _LAST_ACCEPT["at"] <= 15.0', src)
-        self.assertIn('and not payload.get("force")', src)
+        self.assertNotIn('"rejected": "inst-not-live"', src)
+
+    def test_same_text_guard_removed(self) -> None:
+        src = io.open(os.path.join(ROOT, "server.py"), encoding="utf-8").read()
+        self.assertNotIn("_LAST_ACCEPT", src)
+        self.assertNotIn("_dup_send", src)
 
 
 class ScriptCase(unittest.TestCase):

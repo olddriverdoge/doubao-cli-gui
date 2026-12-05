@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.51
+// @version      0.1.52
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.51';
+  var SCRIPT_VERSION = '0.1.52';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -138,9 +138,10 @@
   function stopTargetsCurrent(body, url) {
     var cid = cidFromUrl() || lockedCid() || '';
     var text = String(body || '') + ' ' + String(url || '');
-    if (!cid) return !/[0-9]{8,}/.test(text);   // 认不出当前会话时，只有「不带任何 id」的才认
-    if (String(text).indexOf(cid) >= 0) return true;
-    return !/[0-9]{8,}/.test(text);             // 带了别的会话号 → 不是停这一轮
+    // 0.1.52：没有会话号就一律不停。以前「不带 id 就当停当前」会把页面
+    // 其它地方的取消操作算到本机头上，等于替人打断 agent。
+    if (!cid) return false;
+    return text.indexOf(cid) >= 0;
   }
 
   function localStop() {
@@ -1320,7 +1321,8 @@
   function attach(cid) {
     cid = String(cid || '');
     if (!cid || attachState.busy) return;
-    if (attachState.cid === cid && (Date.now() - attachState.at) < 2000) return;
+    // 0.1.52：接入本身会问一次 CLI，太勤会跟 agent 抢资源，2s → 6s
+    if (attachState.cid === cid && (Date.now() - attachState.at) < 6000) return;
     attachState.busy = true;
     attachState.cid = cid;
     attachState.at = Date.now();

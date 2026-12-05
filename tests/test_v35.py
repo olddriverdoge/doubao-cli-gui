@@ -19,25 +19,23 @@ class StreamCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.51")
-        self.assertIn("var SCRIPT_VERSION = '0.1.51';", self.js)
+        self.assertEqual(core.VERSION, "0.1.52")
+        self.assertIn("var SCRIPT_VERSION = '0.1.52';", self.js)
 
     def test_stream_held_open(self) -> None:
         self.assertIn("bridge-alive", self.js)
         self.assertIn("600000", self.js)
         self.assertNotIn("start: function (c) { c.close(); }", self.js)
 
-    def test_guard_exists(self) -> None:
+    def test_same_text_guard_removed(self) -> None:
+        # 0.1.52：这条防重会吃掉 agent 多轮的「继续」，已删除
         src = open(os.path.join(ROOT, "server.py"), encoding="utf-8").read()
-        self.assertIn("_LAST_ACCEPT", src)
-        self.assertIn("这一轮还在跑，同一句话不重复发", src)
+        self.assertNotIn("这一轮还在跑，同一句话不重复发", src)
 
 
 class AcceptCase(unittest.TestCase):
-    def test_guard_fields(self) -> None:
-        server._LAST_ACCEPT.update({"text": "", "cid": "", "at": 0.0})
-        server._LAST_ACCEPT.update({"text": "继续", "cid": "1", "at": time.time()})
-        self.assertEqual(server._LAST_ACCEPT["text"], "继续")
+    def test_no_accept_guard_state(self) -> None:
+        self.assertFalse(hasattr(server, "_LAST_ACCEPT"))
 
 
 if __name__ == "__main__":
