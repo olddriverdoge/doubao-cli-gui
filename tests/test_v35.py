@@ -19,8 +19,8 @@ class StreamCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.53")
-        self.assertIn("var SCRIPT_VERSION = '0.1.53';", self.js)
+        self.assertEqual(core.VERSION, "0.1.54")
+        self.assertIn("var SCRIPT_VERSION = '0.1.54';", self.js)
 
     def test_stream_held_open(self) -> None:
         self.assertIn("bridge-alive", self.js)
@@ -28,7 +28,7 @@ class StreamCase(unittest.TestCase):
         self.assertNotIn("start: function (c) { c.close(); }", self.js)
 
     def test_same_text_guard_removed(self) -> None:
-        # 0.1.53：这条防重会吃掉 agent 多轮的「继续」，已删除
+        # 0.1.54：这条防重会吃掉 agent 多轮的「继续」，已删除
         src = open(os.path.join(ROOT, "server.py"), encoding="utf-8").read()
         self.assertNotIn("这一轮还在跑，同一句话不重复发", src)
 

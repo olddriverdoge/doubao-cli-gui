@@ -15,9 +15,9 @@ import core  # noqa: E402
 
 class VersionCase(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.53")
+        self.assertEqual(core.VERSION, "0.1.54")
         js = io.open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
-        self.assertIn("var SCRIPT_VERSION = '0.1.53';", js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.54';", js)
 
 
 class DrawerCase(unittest.TestCase):

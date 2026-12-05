@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.53
+// @version      0.1.54
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.53';
+  var SCRIPT_VERSION = '0.1.54';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -689,6 +689,8 @@
     tokenWrong: false,
     ackApproval: '',     // 0.1.53：用户点了「收起」的那条审批，同一条不再自动弹
     shownApproval: '',
+    ackInput: '',        // 0.1.54：补充信息同样的规则
+    shownInput: '',
     baseTitle: ''
   };
 
@@ -1018,6 +1020,10 @@
         '<div class="dbg-logs"></div>',
         '<div class="dbg-tip">这里的选项直接写进本机 CLI 配置，等价于 GUI 设置页。</div>',
       '</div>',
+      '<div class="dbg-input" style="display:none">',
+        '<div class="dbg-ask"></div>',
+        '<button data-act="ask-open" style="background:#bf8700">补充信息</button>',
+      '</div>',
       '<div class="dbg-approve" style="display:none">',
         '<div class="dbg-ask"></div>',
         '<button data-allow="once" style="background:#2ea043">允许</button>',
@@ -1031,6 +1037,7 @@
 
     document.body.appendChild(dock);
     ensureApprovalModal();
+    ensureInputModal();
     wireDrag();
     if (S.pos) { S.collapsed = false; dock.classList.remove('collapsed'); }
 
@@ -1173,6 +1180,12 @@
       if (act === 'ap-open') {
         S.ackApproval = '';
         paintApprovalModal(S.data);
+        return;
+      }
+      if (act === 'ask-open') {
+        S.ackInput = '';
+        S.shownInput = '';
+        paintInputModal(S.data);
         return;
       }
       var allow = target.getAttribute && target.getAttribute('data-allow');
@@ -1570,9 +1583,203 @@
     }
   }
 
+  // ---------- CLI 补充信息：页面弹窗（0.1.54） ----------
+  var ASK_ID = 'dbg-input-modal';
+
+  function askItems(d) {
+    var out = [];
+    ((d && d.pending && d.pending.items) || []).forEach(function (item) {
+      if (item && item.kind === 'input') out.push(item);
+    });
+    return out;
+  }
+
+  function inputKey(d) {
+    var items = askItems(d);
+    if (!items.length) return '';
+    var bits = [d.runId || ''];
+    items.forEach(function (item) {
+      bits.push(item.clarifyId || '');
+      (item.questions || []).forEach(function (q) {
+        bits.push((q.text || '') + ':' + ((q.options || []).join('/')));
+      });
+    });
+    return bits.join('|');
+  }
+
+  function ensureInputModal() {
+    var has = document.getElementById(ASK_ID);
+    if (has) return has;
+    if (!document.getElementById(ASK_ID + '-style')) {
+      var st = document.createElement('style');
+      st.id = ASK_ID + '-style';
+      st.textContent = [
+        '#' + ASK_ID + '{position:fixed;left:0;right:0;top:0;bottom:0;z-index:2147483590;display:none;',
+        'align-items:flex-end;justify-content:center;background:rgba(0,0,0,.42)}',
+        '#' + ASK_ID + '.open{display:flex}',
+        '#' + ASK_ID + ' .dbg-ask-card{width:100%;max-width:560px;margin:0 10px 10px;background:#1b1d21;color:#e8e8e8;',
+        'border-radius:16px;padding:14px 14px 10px;box-shadow:0 -10px 40px rgba(0,0,0,.55);display:flex;flex-direction:column;',
+        'max-height:78vh;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}',
+        '#' + ASK_ID + ' .dbg-ask-head{display:flex;align-items:center;justify-content:space-between;font-weight:600;font-size:15px;margin-bottom:8px}',
+        '#' + ASK_ID + ' .dbg-ask-head button{border:0;background:transparent;color:#aaa;font-size:22px;line-height:1;cursor:pointer;padding:0 6px}',
+        '#' + ASK_ID + ' .dbg-ask-body{overflow:auto;max-height:52vh;padding-right:2px}',
+        '#' + ASK_ID + ' .dbg-q{margin-bottom:12px}',
+        '#' + ASK_ID + ' .dbg-q-text{font-size:13px;margin-bottom:6px;word-break:break-word}',
+        '#' + ASK_ID + ' .dbg-q-opts{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}',
+        '#' + ASK_ID + ' .dbg-opt{padding:7px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.22);background:transparent;',
+        'color:#e8e8e8;font-size:12.5px;cursor:pointer}',
+        '#' + ASK_ID + ' .dbg-opt.sel{background:#1f6feb;border-color:#1f6feb;color:#fff}',
+        '#' + ASK_ID + ' .dbg-q-input{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.2);',
+        'background:rgba(255,255,255,.05);color:#e8e8e8;font-size:13px;outline:0}',
+        '#' + ASK_ID + ' .dbg-ask-foot{display:flex;gap:8px;margin-top:4px}',
+        '#' + ASK_ID + ' .dbg-ask-foot button{flex:1;padding:11px 8px;border-radius:12px;border:1px solid rgba(255,255,255,.18);',
+        'background:transparent;color:#e8e8e8;font-size:13px;cursor:pointer}',
+        '#' + ASK_ID + ' .dbg-ask-foot button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff;font-weight:600}',
+        '#' + ASK_ID + ' .dbg-ask-tip{font-size:11px;color:#8b93a1;margin-top:10px;line-height:1.45}',
+        '#dbg-dock .dbg-input{margin-top:8px;padding:8px;border-radius:10px;background:rgba(191,135,0,.16);font-size:12px}',
+        '#dbg-dock .dbg-input .dbg-ask{opacity:.9;margin-bottom:6px;word-break:break-all}',
+        '#dbg-dock .dbg-input button{padding:4px 10px;border-radius:8px;border:0;font-size:12px;cursor:pointer;color:#fff}'
+      ].join('');
+      (document.head || document.documentElement).appendChild(st);
+    }
+    var m = document.createElement('div');
+    m.id = ASK_ID;
+    m.innerHTML = [
+      '<div class="dbg-ask-card">',
+        '<div class="dbg-ask-head"><span>agent 需要你补充信息</span>',
+          '<button data-ask="close" title="收起（不会提交，agent 会继续等）">×</button></div>',
+        '<div class="dbg-ask-body"></div>',
+        '<div class="dbg-ask-foot">',
+          '<button data-ask="close">稍后</button>',
+          '<button data-ask="submit" class="primary">提交</button>',
+        '</div>',
+        '<div class="dbg-ask-tip">问题来自本机 CLI。带选项的直接选，没有选项或想自己说的就填在下面；提交后 agent 会在原 run 上继续。</div>',
+      '</div>'
+    ].join('');
+    m.addEventListener('keydown', function (ev) { ev.stopPropagation(); });
+    m.addEventListener('click', function (ev) {
+      var act = ev.target && ev.target.getAttribute && ev.target.getAttribute('data-ask');
+      if (ev.target === m) act = 'close';
+      if (!act) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (act === 'close') {
+        S.ackInput = inputKey(S.data);
+        hideInputModal();
+        toast('已收起补充信息，agent 还在等（浮条「补充信息」可再打开）', 'warn');
+        return;
+      }
+      submitAsk();
+    });
+    document.body.appendChild(m);
+    return m;
+  }
+
+  function renderAskQuestions(d) {
+    var m = document.getElementById(ASK_ID);
+    if (!m) return;
+    var body = m.querySelector('.dbg-ask-body');
+    if (!body) return;
+    body.innerHTML = '';
+    var idx = 0;
+    askItems(d).forEach(function (item) {
+      (item.questions || []).forEach(function (q) {
+        idx += 1;
+        var wrap = document.createElement('div');
+        wrap.className = 'dbg-q';
+        var label = document.createElement('div');
+        label.className = 'dbg-q-text';
+        label.textContent = idx + '. ' + (q.text || '（CLI 没带出问题文本）');
+        wrap.appendChild(label);
+        var opts = document.createElement('div');
+        opts.className = 'dbg-q-opts';
+        (q.options || []).forEach(function (op) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'dbg-opt';
+          b.textContent = String(op);
+          b.setAttribute('data-val', String(op));
+          b.addEventListener('click', function () {
+            var was = b.classList.contains('sel');
+            Array.prototype.forEach.call(opts.querySelectorAll('.dbg-opt'), function (x) { x.classList.remove('sel'); });
+            if (!was) b.classList.add('sel');
+          });
+          opts.appendChild(b);
+        });
+        if (opts.children.length) wrap.appendChild(opts);
+        var inp = document.createElement('input');
+        inp.className = 'dbg-q-input';
+        inp.type = 'text';
+        inp.placeholder = idx + '. 自己补充（上面选了就不用填）';
+        wrap.appendChild(inp);
+        body.appendChild(wrap);
+      });
+    });
+  }
+
+  function submitAsk() {
+    var m = document.getElementById(ASK_ID);
+    if (!m) return;
+    var answers = [];
+    var missing = false;
+    Array.prototype.forEach.call(m.querySelectorAll('.dbg-q'), function (q) {
+      var sel = q.querySelector('.dbg-opt.sel');
+      var inp = q.querySelector('.dbg-q-input');
+      var val = (inp && inp.value.trim()) || (sel && sel.getAttribute('data-val')) || '';
+      if (!val) missing = true;
+      answers.push(val);
+    });
+    if (!answers.length || missing) {
+      toast('每个问题都要回答：选一个，或自己填一条', 'warn');
+      return;
+    }
+    var clarifyId = '';
+    askItems(S.data).forEach(function (item) {
+      if (!clarifyId && item.clarifyId) clarifyId = String(item.clarifyId);
+    });
+    hideInputModal();
+    S.ackInput = inputKey(S.data);
+    act2('/api/web/answer', { clarifyId: clarifyId, answers: answers }).then(function (r) {
+      if (r && r.ok) {
+        toast(r.following === false ? (r.warning || '已补充，但没续上这一轮') : '已补充，agent 继续执行',
+              r.following === false ? 'warn' : '');
+      } else if (r && r.ok === false) {
+        S.ackInput = '';
+        toast(r.error || '这条没能提交', 'warn');
+        pollSoon();
+      }
+    });
+  }
+
+  function hideInputModal() {
+    var m = document.getElementById(ASK_ID);
+    if (m) m.classList.remove('open');
+    if (S.baseTitle && document.title.indexOf('⌛ 待补充') === 0) document.title = S.baseTitle;
+  }
+
+  function paintInputModal(d) {
+    var m = document.getElementById(ASK_ID);
+    if (!m) return;
+    var items = askItems(d);
+    if (!items.length) { hideInputModal(); S.shownInput = ''; return; }
+    if (d && d.approval) { hideInputModal(); return; }
+    var key = inputKey(d);
+    if (S.ackInput && S.ackInput === key) { m.classList.remove('open'); return; }
+    if (key !== S.shownInput) {
+      renderAskQuestions(d);
+      S.shownInput = key;
+    }
+    var fresh = key !== S.shownInput;
+    m.classList.add('open');
+    if (!S.baseTitle) S.baseTitle = document.title || '';
+    if (document.title.indexOf('⚠ 待审批') !== 0) document.title = '⌛ 待补充 · ' + (S.baseTitle || '');
+    if (fresh) { try { if (navigator.vibrate) navigator.vibrate(40); } catch (e) {} }
+  }
+
   function paint() {
     if (!dock) return;
     paintApprovalModal(S.data);
+    paintInputModal(S.data);
     dock.className = (isDark() ? 'dark' : 'light') + (S.collapsed ? ' collapsed' : '') + (S.offline ? ' offline' : '');
 
     // 三种降级态：缺 token / 连不上 / 正常。缺 token 优先，别让人去翻后端日志
@@ -1784,6 +1991,27 @@
         ask.textContent = '需要你确认：' + String(detail).slice(0, 160);
       } else {
         box.style.display = 'none';
+      }
+    }
+
+    // 补充信息（0.1.54）
+    var askBox = dock.querySelector('.dbg-input');
+    if (askBox) {
+      var hasAsk = false;
+      var askText = '';
+      if (d && d.pending && (d.pending.items || []).length) {
+        (d.pending.items || []).forEach(function (item) {
+          if (item.kind !== 'input') return;
+          (item.questions || []).forEach(function (q) {
+            if (!hasAsk) askText = q.text || '（CLI 没带出问题文本）';
+            hasAsk = true;
+          });
+        });
+      }
+      askBox.style.display = hasAsk ? 'block' : 'none';
+      if (hasAsk) {
+        var askEl = askBox.querySelector('.dbg-ask');
+        if (askEl) askEl.textContent = 'agent 等你补充：' + String(askText).slice(0, 100);
       }
     }
 

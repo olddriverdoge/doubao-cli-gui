@@ -6,7 +6,7 @@
 
 检查项：注入成功、模型按钮显示全名（超长会加 .marquee）、点「更多」抽屉真的可见
 （0.1.50 的 bug 就是类名加了但行内 display:none 压着）、点模型格能展开清单；
-0.1.53 起再加一条：CLI 审批进来必须弹出页面弹窗，四个选项都在，点「拒绝」能调接口。
+0.1.54 起再加一条：CLI 审批进来必须弹出页面弹窗，四个选项都在，点「拒绝」能调接口。
 没有 playwright/chromium 时打印 SKIP 并退出 0。
 """
 import json
@@ -33,7 +33,9 @@ APPROVAL = {
     "id": "Bash|npm run build|1",
 }
 APPROVAL_MODE = {"on": False}
+ASK_MODE = {"on": False}
 APPROVALS = []
+ANSWERS = []
 
 
 def route_handler(route):
@@ -44,8 +46,23 @@ def route_handler(route):
         route.fulfill(status=200, content_type="application/json",
                       body=json.dumps({"ok": True, "allowed": False, "status": "running"}))
         return
+    if "/api/web/answer" in url:
+        ANSWERS.append(route.request.post_data)
+        ASK_MODE["on"] = False
+        route.fulfill(status=200, content_type="application/json",
+                      body=json.dumps({"ok": True, "answered": True, "following": True}))
+        return
     if "/api/web/state" in url:
         body = json.loads(json.dumps(STATE))
+        if ASK_MODE["on"]:
+            body["data"]["status"] = "input"
+            body["data"]["canSend"] = False
+            body["data"]["canAnswer"] = True
+            body["data"]["runId"] = "run-2"
+            body["data"]["pending"] = {"items": [{
+                "kind": "input", "clarifyId": "cl-1",
+                "questions": [{"text": "要部署到哪个环境？", "options": ["测试", "预发", "生产"]}],
+            }]}
         if APPROVAL_MODE["on"]:
             body["data"]["status"] = "approval"
             body["data"]["canSend"] = False
@@ -109,7 +126,7 @@ def main() -> int:
             failures.append("模型清单展不开")
         page.locator(".dbg-model-btn").first.click()
         page.wait_for_timeout(200)
-        # 0.1.53：CLI 审批 → 页面弹窗
+        # 0.1.54：CLI 审批 → 页面弹窗
         APPROVAL_MODE["on"] = True
         page.wait_for_timeout(1500)
         if not page.locator("#dbg-approval-modal.open").is_visible():
@@ -131,7 +148,29 @@ def main() -> int:
                     sent = {}
                 if sent.get("allow") is not False:
                     failures.append("拒绝没有传 allow=false：%s" % (APPROVALS[-1],))
-        # 收起后同一 id 不再自动弹，浮条里能再展开
+        # 0.1.54：补充信息弹窗
+        page.wait_for_timeout(1200)
+        ASK_MODE["on"] = True
+        page.wait_for_timeout(1500)
+        if not page.locator("#dbg-input-modal.open").is_visible():
+            failures.append("CLI 补充信息没有弹出页面弹窗")
+        else:
+            if "要部署到哪个环境" not in page.locator("#dbg-input-modal .dbg-q-text").first.inner_text():
+                failures.append("补充信息弹窗没显示问题文本")
+            page.locator('#dbg-input-modal .dbg-opt[data-val="预发"]').click()
+            page.locator('#dbg-input-modal button[data-ask="submit"]').click()
+            page.wait_for_timeout(600)
+            if not ANSWERS:
+                failures.append("补充信息没有调用 /api/web/answer")
+            else:
+                try:
+                    sent = json.loads(ANSWERS[-1] or "{}")
+                except Exception:
+                    sent = {}
+                if sent.get("answers") != ["预发"]:
+                    failures.append("补充信息提交内容不对：%s" % (ANSWERS[-1],))
+                if sent.get("clarifyId") != "cl-1":
+                    failures.append("补充信息没带 clarifyId")
         page.wait_for_timeout(800)
         if errors:
             failures.append("页面报错：" + "; ".join(errors[:3]))
@@ -141,7 +180,7 @@ def main() -> int:
         for item in failures:
             print(" -", item)
         return 1
-    print("OK: 抽屉可开、配置可见、模型名走马灯、清单可展开、审批弹窗可决策")
+    print("OK: 抽屉可开、配置可见、模型名走马灯、清单可展开、审批弹窗可决策、补充信息可提交")
     return 0
 
 

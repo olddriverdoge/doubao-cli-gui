@@ -710,6 +710,16 @@ class Handler(BaseHTTPRequestHandler):
                     str(payload.get("scope") or "once"),
                 )
             )
+        elif path == "/api/web/answer":
+            # 0.1.54：补充信息（CLI 的 clarify / input）。answers 按问题顺序给。
+            raw = payload.get("answers")
+            if isinstance(raw, str):
+                raw = [raw]
+            if not isinstance(raw, list):
+                single = payload.get("answer")
+                raw = [single] if single else []
+            cleaned = [str(item) for item in raw if str(item or "").strip()]
+            self._json(self.session.answer(cleaned, str(payload.get("clarifyId") or "")))
         elif path == "/api/web/resume":
             # 0.1.48：手动点「续等」就是手动，别把 payload 当 auto 传进去
             self._json(self.session.resume())

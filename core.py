@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.53"
+VERSION = "0.1.54"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -1177,6 +1177,7 @@ class Session:
             "modelsLast": getattr(self, "models_last", None),
             "approval": self.approval,
             "pending": self.pending,
+            "canAnswer": bool(self.pending),
             "canSend": self.status not in ("running", "approval"),
             "canResume": bool(self.conversation_id and self.run_id),
             "canStop": self.status in ("running", "approval", "stalled"),
@@ -1681,9 +1682,68 @@ class Session:
             elif item.get("kind") == "approval":
                 lines.append("· 需要你确认的操作：" + ("、".join(item.get("options") or []) or "（选项未带出）"))
         body = "\n".join(lines) or "（CLI 只给出了状态，没有带出问题内容）"
-        self._add_message("system", "agent 在等你回答，这条要回豆包 App 点：\n" + body)
+        self._add_message("system", "agent 在等你补充信息：浮条会弹出问题，也能在豆包 App 回答。\n" + body)
         self._save_history()
         self.emit(self._status_event())
+
+    def answer(self, texts: List[str], clarify_id: str = "") -> dict:
+        """回答 CLI 的 clarify / input 提问，并在原 run 上继续等。
+
+        CLI 侧形如 `sessions answer <cid> --clarify <id> --answer <文本>`。
+        不同版本可能没有这个子命令：失败就如实回报、保留问题，让用户回 App 回答，
+        绝不假装答过（假成功会让 agent 永远卡在「等你回答」）。
+        """
+        texts = [str(item).strip() for item in (texts or []) if str(item).strip()]
+        if not self.pending:
+            return {"ok": False, "error": "现在没有等你补充的问题"}
+        if not texts:
+            return {"ok": False, "error": "回答是空的"}
+        if not self.conversation_id:
+            return {"ok": False, "error": "还不知道会话 ID，答不了"}
+        detail = self.pending
+        clarify = str(clarify_id or "")
+        if not clarify:
+            for item in detail.get("items") or []:
+                if item.get("kind") == "input" and item.get("clarifyId"):
+                    clarify = str(item["clarifyId"])
+                    break
+        argv = self.runner._bin_argv("headless", "sessions", "answer", self.conversation_id)
+        if clarify:
+            argv += ["--clarify", clarify]
+        for text in texts:
+            argv += ["--answer", text]
+        if self.run_id:
+            argv += ["--run", self.run_id]
+        if self.config.get("profile"):
+            argv += ["--profile", str(self.config["profile"])]
+        argv += ["--json"]
+        try:
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        except FileNotFoundError:
+            return {"ok": False, "needsApp": True, "error": "本机找不到 doubao CLI，这条回答没送出去"}
+        except Exception as exc:
+            return {"ok": False, "needsApp": True, "error": "回答没送出去：%s" % exc}
+        if result.returncode != 0:
+            lines = [line for line in ((result.stderr or "") + "\n" + (result.stdout or "")).splitlines() if line.strip()]
+            reason = " / ".join(lines[-2:])[:300] or ("exit %s" % result.returncode)
+            lowered = reason.lower()
+            if any(key in lowered for key in ("unknown", "no such", "invalid choice", "not found", "usage:")):
+                return {"ok": False, "needsApp": True, "kept": True,
+                        "error": "这个 CLI 没有 sessions answer，请在豆包 App 回答（问题还在）：%s" % reason}
+            return {"ok": False, "needsApp": True, "kept": True,
+                    "error": "CLI 没接受这条回答：%s" % reason}
+        self.phase = "已补充，继续执行"
+        followed = self.resume()
+        if not followed.get("ok"):
+            self.status = "input"
+            self.phase = "等你回答"
+            self.emit(self._status_event())
+            return {"ok": True, "answered": True, "following": False, "kept": True,
+                    "warning": "回答已送达，但没能续上这一轮：%s" % followed.get("error", "")}
+        self.pending = None
+        self._notice("已补充，继续执行")
+        self.emit(self._status_event())
+        return {"ok": True, "answered": True, "following": True}
 
     def _schedule_auto_resume(self, reason: str) -> None:
         """超时/断线后自动用同一 runId 接管，绝不重发消息。"""

@@ -68,9 +68,9 @@ class SendSourceCase(unittest.TestCase):
 
     # -- 代码层断言
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.53")
+        self.assertEqual(core.VERSION, "0.1.54")
         js = open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
-        self.assertIn("var SCRIPT_VERSION = '0.1.53';", js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.54';", js)
         self.assertIn("var SEND_SOURCE = 'userscript';", js)
         self.assertIn("headers['X-Doubao-Bridge-Source'] = SEND_SOURCE;", js)
 
@@ -83,7 +83,7 @@ class SendSourceCase(unittest.TestCase):
         self.assertIn("不是页面脚本", payload["error"])
         self.assertEqual(self.session.status, "idle")
 
-    # -- 实例心跳过期只记遥测，不再拒发（0.1.53）
+    # -- 实例心跳过期只记遥测，不再拒发（0.1.54）
     def test_stale_inst_is_not_a_gate(self) -> None:
         status, payload = self.call("/api/web/send", {"text": "仍然要发", "inst": "ghost"},
                                     headers={"X-Doubao-Bridge-Source": "userscript",
