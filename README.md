@@ -150,6 +150,22 @@ Available models: 自动, 豆包 2.1 Lite, …, DeepSeek V4.1 Flash, …
 
 **云端通讯不动**：不满足接管条件（无手势 / 探针模式 / 桥接离线）时，`fetch` 原样 `rawFetch.apply(...)` 放行给官方；我们只旁观、不改写响应，也不消费原始流（`res.clone()` 读副本）。
 
+## 像官方 CLI 一样常驻后台（0.1.55）
+
+官方 CLI 是「注册过的服务」：终端关了它还活着，重启回来还能接着干。之前这套工具靠 `nohup` 起进程，手机重启、Termux 被系统杀掉就没了，上一轮跑到哪也接不回来。
+
+这版补上服务化：
+
+- **`doubao-gui install-service`**：自动判断环境，写对应的服务定义，然后把要执行的命令列出来（不擅自 enable/start，`--apply` 才会执行）。
+  - **systemd**：`~/.config/systemd/user/doubao-gui.service`，`Restart=always` + `RestartSec=3`，配 `loginctl enable-linger` 不登录也跑。
+  - **Termux**：`$PREFIX/var/service/doubao-gui/run`（termux-services）+ `~/.termux/boot/doubao-gui.sh`（Termux:Boot 开机自启）+ 一份 setsid 兜底脚本。
+  - **generic**：`~/.config/doubao-cli-gui/service.sh`（setsid + nohup），并提示 `crontab` 的 `@reboot` 写法。
+- **重启接回上一轮**：`config` 里记 `last_conversation` / `last_run`，服务起来 2 秒后 `restore_last_run()` 问一次云端状态；还在 `running / waiting_input` 就用 `sessions wait --run` 接着盯，**不重发消息、不新开一轮**。已完成的一轮不动它。
+- **可以关**：`--no-restore` 启动，或 `doubao-gui uninstall-service` 卸掉定义。
+- **查询**：`doubao-gui service-status` 看有没有装、systemd/`sv` 说没说 active。
+
+这解决的是「后台持续调用本地环境」这一层：服务是常驻的，agent 的工具调用、PTY、审批都在服务进程里，和浏览器开不开、终端关不关无关。
+
 ## 补充信息也能在页面里回（0.1.54）
 
 agent 有时候不是要审批，是要你补一句：部署到哪个环境、用哪个分支、这批文件按什么规则命名。这类问题 CLI 会以 `pending` + `waiting_input` 结束那一轮 `--wait`，状态变成「等你回答」。以前 GUI 只把它当提示文字，人只能去豆包 App 回答。

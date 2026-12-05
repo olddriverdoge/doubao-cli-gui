@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.54"
+VERSION = "0.1.55"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -1578,6 +1578,7 @@ class Session:
             save_config(self.config)
         if turn.run_id:
             self.run_id = turn.run_id
+        self._remember_run()
         if self.auto_backup is not None:
             self.config["auto_approve"] = self.auto_backup
             self.auto_backup = None
@@ -1745,6 +1746,56 @@ class Session:
         self.emit(self._status_event())
         return {"ok": True, "answered": True, "following": True}
 
+    def _remember_run(self) -> None:
+        """0.1.55：把会话号与 runId 落到 config。
+
+        服务/手机重启后，`restore_last_run()` 靠它知道「刚才有一轮还在跑」，
+        然后用 sessions wait 接上去，而不是等用户重新发一遍。
+        """
+        changed = False
+        if self.conversation_id and self.config.get("last_conversation") != self.conversation_id:
+            self.config["last_conversation"] = self.conversation_id
+            changed = True
+        if self.run_id and self.config.get("last_run") != self.run_id:
+            self.config["last_run"] = self.run_id
+            changed = True
+        if changed:
+            save_config(self.config)
+
+    def restore_last_run(self) -> dict:
+        """服务启动时接管上一次没跑完的那一轮（只跑一次，失败不吵）。"""
+        if getattr(self, "_restored", False):
+            return {"ok": False, "skipped": "already"}
+        self._restored = True
+        if self.status in ("running", "approval", "input", "stalled"):
+            return {"ok": False, "skipped": "busy"}
+        cid = str(self.config.get("last_conversation") or "")
+        if not cid:
+            return {"ok": False, "skipped": "no-cid"}
+        self.conversation_id = cid
+        run = str(self.config.get("last_run") or "")
+        if run:
+            self.run_id = run
+        payload = self._cloud_status(run) or {}
+        status = str(payload.get("status") or "")
+        if status not in ("running", "waiting_input", "queued", "pending"):
+            return {"ok": False, "skipped": "not-running", "status": status}
+        if not self.run_id and payload.get("runId"):
+            self.run_id = str(payload["runId"])
+        self.status = "stalled"
+        self.phase = "服务重启，后台接管中"
+        self.stalled = True
+        self.emit(self._status_event())
+        followed = self.resume()
+        if not followed.get("ok"):
+            self.status = "idle"
+            self.phase = "空闲"
+            self.stalled = False
+            self.emit(self._status_event())
+            return {"ok": False, "error": followed.get("error", "接管失败")}
+        self._notice("服务重启后接上了上一轮（没重发消息）")
+        return {"ok": True, "runId": self.run_id}
+
     def _schedule_auto_resume(self, reason: str) -> None:
         """超时/断线后自动用同一 runId 接管，绝不重发消息。"""
         self.auto_resume += 1
@@ -1837,6 +1888,7 @@ class Session:
         if self.config.get("profile"):
             argv += ["--profile", str(self.config["profile"])]
         argv += ["--timeout", str(int(self.config.get("timeout") or 600)), "--json"]
+        self._remember_run()
         self.status = "running"
         self.phase = "续等" if not auto else "自动接管"
         self.stalled = False

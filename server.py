@@ -1796,7 +1796,7 @@ def resolve_bin(config: dict) -> tuple:
 
 
 def serve(host: str, port: int, open_url: bool, bin_override: str = "", bin_args_override=None,
-          idle_exit: int = 0, bridge_only: bool = False) -> int:
+          idle_exit: int = 0, bridge_only: bool = False, restore: bool = True) -> int:
     global BRIDGE_ONLY
     BRIDGE_ONLY = bool(bridge_only)
     config = core.load_config()
@@ -1845,6 +1845,20 @@ def serve(host: str, port: int, open_url: bool, bin_override: str = "", bin_args
         return 1
     server.daemon_threads = True
 
+    if restore:
+        # 0.1.55：常驻服务重启后，先把上一次还在跑的那一轮接回来。
+        # 放后台线程，起服务本身不被 CLI 联网探测拖慢。
+        def _restore_last() -> None:
+            time.sleep(2.0)
+            try:
+                result = session.restore_last_run()
+                if result.get("ok"):
+                    sys.stderr.write("已接管上一轮 run=%s（后台继续）\n" % result.get("runId", ""))
+            except Exception as exc:
+                sys.stderr.write("接管上一轮失败（不影响使用）：%s\n" % exc)
+
+        threading.Thread(target=_restore_last, daemon=True).start()
+
     address = f"http://{host}:{port}"
     print("doubao-cli-gui 已启动" + ("（仅桥接）" if BRIDGE_ONLY else ""))
     print(f"  地址    {address}")
@@ -1885,6 +1899,8 @@ def main(argv: list) -> int:
     parser.add_argument("--bridge-only", action="store_true",
                         help="只提供 /api/web/*（注入端用），不服务页面与 SSE")
     parser.add_argument("--open", action="store_true", help="启动后用浏览器打开")
+    parser.add_argument("--no-restore", action="store_true",
+                        help="启动时不自动接管上一次还在跑的那一轮")
     parser.add_argument("--idle-exit", type=int, default=0,
                         help="无请求 N 秒后自动退出并释放端口（0=不退出）")
     parser.add_argument("--bin", default="", help="CLI 可执行文件路径（默认读配置里的 bin）")
@@ -1892,7 +1908,7 @@ def main(argv: list) -> int:
     args = parser.parse_args(argv)
     port = args.port or 8989   # 0.1.24：不再按模式分端口，GUI 和桥接都走 8989
     return serve(args.host, port, args.open, args.bin, args.bin_arg, args.idle_exit,
-                 args.bridge_only)
+                 args.bridge_only, not args.no_restore)
 
 
 if __name__ == "__main__":

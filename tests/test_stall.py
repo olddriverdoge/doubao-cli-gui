@@ -25,6 +25,7 @@ import core
 
 core.SESSION_DIR = tempfile.mkdtemp(prefix="gui-stall-")
 core.AUTO_RESUME_DELAY = 0.05
+_REAL_SAVE = core.save_config
 core.save_config = lambda config: None
 
 
@@ -116,3 +117,6 @@ if FAILURES:
     print(f"失败 {len(FAILURES)} 项：{FAILURES}")
     sys.exit(1)
 print("全部通过")
+
+# 不让本文件的桩泄漏到别的测试
+core.save_config = _REAL_SAVE

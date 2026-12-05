@@ -168,6 +168,12 @@ for name, value in rows:
 PY
 }
 
+# 0.1.55：常驻服务（systemd / termux-services / generic）
+service_cmd() {
+  cd "$APP_DIR" || return 1
+  python3 service.py "$1" --app "$APP_DIR" --port "$PORT" ${2:-}
+}
+
 version() {
   CODE="$(sed -n 's/^VERSION *= *"\([^"]*\)".*/\1/p' "$APP_DIR/core.py" 2>/dev/null | head -n 1)"
   LIVE="$(python3 - "$PORT" <<'PY' 2>/dev/null
@@ -235,6 +241,15 @@ case "${1:-start}" in
   logs)
     tail -n 40 -f "$LOG_FILE"
     ;;
+  install-service)
+    service_cmd install
+    ;;
+  uninstall-service)
+    service_cmd uninstall
+    ;;
+  service-status)
+    service_cmd status
+    ;;
   run)
     # 桌面快捷方式入口：没有服务就起，然后跳浏览器
     if start >/dev/null 2>&1; then
@@ -246,6 +261,7 @@ case "${1:-start}" in
     ;;
   *)
     echo "用法：doubao-gui [start|stop|restart|status|version|cfg|bridge|serve|open|logs|run]"
+    echo "      doubao-gui install-service|uninstall-service|service-status   # 常驻服务"
     exit 2
     ;;
 esac
