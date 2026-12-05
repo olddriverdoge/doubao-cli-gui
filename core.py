@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.52"
+VERSION = "0.1.53"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -648,6 +648,16 @@ class Runner:
                 fragment = tail[tail.rfind("Approve ") + len("Approve ") :]
                 info["operation"] = fragment.split(";")[0].strip()
                 info["tool"] = info["operation"].split(":")[0].strip()
+        # 0.1.53：把「到底要批准什么」原样带给前端弹窗，别只给一个工具名。
+        # detail 取审批那一行原文，前端弹窗直接展示可读的命令/操作。
+        line = ""
+        if match:
+            line = match.group(0)
+        elif tail.strip():
+            line = tail.strip().splitlines()[-1]
+        info["detail"] = " ".join(str(line).split())[:600]
+        info["id"] = "%s|%s|%d" % (info.get("tool") or "", info.get("operation") or "",
+                                    int(time.time() * 1000))
         return info
 
     def approve(self, allowed: bool) -> bool:
@@ -1344,7 +1354,8 @@ class Session:
         self.status = "running"
         self.phase = "执行中"
         self.emit(self._status_event())
-        return {"ok": True}
+        return {"ok": True, "allowed": bool(allowed), "scope": scope,
+                "tool": detail.get("tool") or "", "status": self.status}
 
     def stop(self) -> dict:
         """先让服务端把这一轮标记为停止，再收掉本地执行器。

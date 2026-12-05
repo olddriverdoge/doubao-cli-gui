@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.52
+// @version      0.1.53
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.52';
+  var SCRIPT_VERSION = '0.1.53';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -686,7 +686,10 @@
     offline: true,       // 0.1.19：先按离线渲染，首次 ping 成功才接管官方输入框
     offlineSince: 0,
     needToken: !token(), // 0.1.22：脚本里没内联 token 时，开场就提示填
-    tokenWrong: false
+    tokenWrong: false,
+    ackApproval: '',     // 0.1.53：用户点了「收起」的那条审批，同一条不再自动弹
+    shownApproval: '',
+    baseTitle: ''
   };
 
   var DOCK_ID = 'dbg-dock';
@@ -1020,12 +1023,14 @@
         '<button data-allow="once" style="background:#2ea043">允许</button>',
         '<button data-allow="turn" style="background:#1f6feb">本轮全允许</button>',
         '<button data-allow="no" style="background:#d1242f">拒绝</button>',
+        '<button data-act="ap-open" style="background:transparent;border:1px solid rgba(191,135,0,.6);color:inherit">展开审批</button>',
       '</div>',
       '<div class="dbg-warn" style="display:none"></div>',
       '<div class="dbg-toast"></div>'
     ].join('');
 
     document.body.appendChild(dock);
+    ensureApprovalModal();
     wireDrag();
     if (S.pos) { S.collapsed = false; dock.classList.remove('collapsed'); }
 
@@ -1163,6 +1168,11 @@
         S.drawer = !S.drawer;
         dock.querySelector('.dbg-drawer').classList.toggle('open', S.drawer);
         // 0.1.49：模型清单不再靠「展开抽屉」触发，boot 与定时软刷新各自会问
+        return;
+      }
+      if (act === 'ap-open') {
+        S.ackApproval = '';
+        paintApprovalModal(S.data);
         return;
       }
       var allow = target.getAttribute && target.getAttribute('data-allow');
@@ -1443,8 +1453,126 @@
     if (sel) sel.__sig = '';
   }
 
+  // ---------- CLI 内部审批：页面弹窗（0.1.53） ----------
+  // 官方页面的审批按钮只对云端那一轮有效。CLI 在本地跑出来的审批，
+  // 必须由这里弹出来问人：允许一次 / 本轮都允许 / 始终允许 / 拒绝。
+  var AP_ID = 'dbg-approval-modal';
+
+  function approvalKey(d) {
+    if (!d || !d.approval) return '';
+    var a = d.approval;
+    return [d.runId || '', a.id || '', a.tool || '', a.operation || '', a.detail || ''].join('|');
+  }
+
+  function ensureApprovalModal() {
+    var has = document.getElementById(AP_ID);
+    if (has) return has;
+    if (!document.getElementById(AP_ID + '-style')) {
+      var st = document.createElement('style');
+      st.id = AP_ID + '-style';
+      st.textContent = [
+        '#' + AP_ID + '{position:fixed;left:0;right:0;top:0;bottom:0;z-index:2147483600;display:none;',
+        'align-items:flex-end;justify-content:center;background:rgba(0,0,0,.42)}',
+        '#' + AP_ID + '.open{display:flex}',
+        '#' + AP_ID + ' .dbg-ap-card{width:100%;max-width:560px;margin:0 10px 10px;background:#1b1d21;color:#e8e8e8;',
+        'border-radius:16px;padding:14px 14px 10px;box-shadow:0 -10px 40px rgba(0,0,0,.55);display:flex;flex-direction:column;',
+        'max-height:74vh;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}',
+        '#' + AP_ID + ' .dbg-ap-head{display:flex;align-items:center;justify-content:space-between;font-weight:600;font-size:15px;margin-bottom:8px}',
+        '#' + AP_ID + ' .dbg-ap-head button{border:0;background:transparent;color:#aaa;font-size:22px;line-height:1;cursor:pointer;padding:0 6px}',
+        '#' + AP_ID + ' .dbg-ap-meta{font-size:12px;color:#9aa4b2;margin-bottom:8px;word-break:break-all}',
+        '#' + AP_ID + ' .dbg-ap-detail{font:12.5px/1.6 ui-monospace,Consolas,monospace;background:rgba(255,255,255,.06);',
+        'border-radius:10px;padding:10px;overflow:auto;white-space:pre-wrap;word-break:break-all;max-height:34vh;margin-bottom:12px}',
+        '#' + AP_ID + ' .dbg-ap-foot{display:flex;flex-wrap:wrap;gap:8px}',
+        '#' + AP_ID + ' .dbg-ap-foot button{flex:1 1 42%;padding:10px 8px;border-radius:12px;border:1px solid rgba(255,255,255,.18);',
+        'background:transparent;color:#e8e8e8;font-size:13px;cursor:pointer}',
+        '#' + AP_ID + ' .dbg-ap-foot button.primary{background:#2ea043;border-color:#2ea043;color:#fff;font-weight:600}',
+        '#' + AP_ID + ' .dbg-ap-foot button[data-ap="deny"]{color:#ffb4b4;border-color:rgba(255,120,120,.4)}',
+        '#' + AP_ID + ' .dbg-ap-tip{font-size:11px;color:#8b93a1;margin-top:10px;line-height:1.45}'
+      ].join('');
+      (document.head || document.documentElement).appendChild(st);
+    }
+    var m = document.createElement('div');
+    m.id = AP_ID;
+    m.innerHTML = [
+      '<div class="dbg-ap-card">',
+        '<div class="dbg-ap-head"><span>本机 CLI 请求审批</span>',
+          '<button data-ap="close" title="收起（不会拒绝，agent 会继续等着）">×</button></div>',
+        '<div class="dbg-ap-meta"></div>',
+        '<div class="dbg-ap-detail"></div>',
+        '<div class="dbg-ap-foot">',
+          '<button data-ap="deny">拒绝</button>',
+          '<button data-ap="once" class="primary">允许一次</button>',
+          '<button data-ap="turn">本轮都允许</button>',
+        '</div>',
+        '<div class="dbg-ap-tip">这条审批来自本机 CLI，官方页面上的审批按钮管不到它。收起不会拒绝，agent 会一直等你决定。「本轮都允许」只在本轮有效，下一轮照样问你。</div>',
+      '</div>'
+    ].join('');
+    m.addEventListener('click', function (ev) {
+      var act = ev.target && ev.target.getAttribute && ev.target.getAttribute('data-ap');
+      if (ev.target === m) act = 'close';
+      if (!act) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      var key = approvalKey(S.data);
+      if (act === 'close') {
+        S.ackApproval = key;
+        hideApprovalModal();
+        toast('已收起审批提示，agent 还在等（可点浮条里的审批行再打开）', 'warn');
+        return;
+      }
+      hideApprovalModal();
+      S.ackApproval = key;
+      var body = act === 'deny' ? { allow: false } : { allow: true, scope: act };
+      act2('/api/web/approve', body).then(function (r) {
+        if (r && r.ok) {
+          toast(act === 'deny' ? '已拒绝这一步' : '已允许（' + (act === 'once' ? '一次' : '本轮') + '）');
+        } else {
+          S.ackApproval = '';
+          pollSoon();
+        }
+      });
+    });
+    document.body.appendChild(m);
+    return m;
+  }
+
+  function hideApprovalModal() {
+    var m = document.getElementById(AP_ID);
+    if (m) m.classList.remove('open');
+    if (S.baseTitle && document.title.indexOf('⚠ 待审批') === 0) document.title = S.baseTitle;
+  }
+
+  function paintApprovalModal(d) {
+    var m = document.getElementById(AP_ID);
+    if (!m) return;
+    var a = d && d.approval;
+    if (!a) { hideApprovalModal(); S.shownApproval = ''; return; }
+    var key = approvalKey(d);
+    if (S.ackApproval && S.ackApproval === key) { m.classList.remove('open'); return; }
+    var meta = [];
+    if (a.tool) meta.push(String(a.tool));
+    if (a.permission) meta.push('权限 ' + String(a.permission));
+    if (a.risk) meta.push('风险 ' + String(a.risk));
+    if (a.full_access) meta.push('完全访问');
+    var cid = String((d && d.conversationId) || '');
+    if (cid) meta.push('会话 ' + cid.slice(-6));
+    var metaEl = m.querySelector('.dbg-ap-meta');
+    if (metaEl) metaEl.textContent = meta.join(' · ') || '需要你确认';
+    var detailEl = m.querySelector('.dbg-ap-detail');
+    if (detailEl) detailEl.textContent = String(a.detail || a.command || a.operation || '').slice(0, 1200);
+    var fresh = key !== S.shownApproval;
+    m.classList.add('open');
+    if (fresh) {
+      S.shownApproval = key;
+      try { if (navigator.vibrate) navigator.vibrate([40, 60, 40]); } catch (e) {}
+      if (!S.baseTitle) S.baseTitle = document.title || '';
+      document.title = '⚠ 待审批 · ' + (S.baseTitle || '');
+    }
+  }
+
   function paint() {
     if (!dock) return;
+    paintApprovalModal(S.data);
     dock.className = (isDark() ? 'dark' : 'light') + (S.collapsed ? ' collapsed' : '') + (S.offline ? ' offline' : '');
 
     // 三种降级态：缺 token / 连不上 / 正常。缺 token 优先，别让人去翻后端日志

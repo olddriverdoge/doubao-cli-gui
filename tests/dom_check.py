@@ -5,7 +5,8 @@
     python3 tests/dom_check.py
 
 检查项：注入成功、模型按钮显示全名（超长会加 .marquee）、点「更多」抽屉真的可见
-（0.1.50 的 bug 就是类名加了但行内 display:none 压着）、点模型格能展开清单。
+（0.1.50 的 bug 就是类名加了但行内 display:none 压着）、点模型格能展开清单；
+0.1.53 起再加一条：CLI 审批进来必须弹出页面弹窗，四个选项都在，点「拒绝」能调接口。
 没有 playwright/chromium 时打印 SKIP 并退出 0。
 """
 import json
@@ -26,10 +27,31 @@ STATE = {
 }
 
 
+APPROVAL = {
+    "tool": "Bash", "operation": "npm run build", "permission": "write", "risk": "medium",
+    "full_access": False, "detail": "Approve Bash: npm run build; permission: write; risk: medium",
+    "id": "Bash|npm run build|1",
+}
+APPROVAL_MODE = {"on": False}
+APPROVALS = []
+
+
 def route_handler(route):
     url = route.request.url
+    if "/api/web/approve" in url:
+        APPROVALS.append(route.request.post_data)
+        APPROVAL_MODE["on"] = False
+        route.fulfill(status=200, content_type="application/json",
+                      body=json.dumps({"ok": True, "allowed": False, "status": "running"}))
+        return
     if "/api/web/state" in url:
-        body = STATE
+        body = json.loads(json.dumps(STATE))
+        if APPROVAL_MODE["on"]:
+            body["data"]["status"] = "approval"
+            body["data"]["canSend"] = False
+            body["data"]["canStop"] = True
+            body["data"]["runId"] = "run-1"
+            body["data"]["approval"] = dict(APPROVAL)
     elif "/api/web/models" in url:
         body = {"ok": True, "models": [
             {"id": "1", "name": "自动"},
@@ -85,6 +107,32 @@ def main() -> int:
         page.wait_for_timeout(200)
         if not page.locator(".dbg-model-list").is_visible():
             failures.append("模型清单展不开")
+        page.locator(".dbg-model-btn").first.click()
+        page.wait_for_timeout(200)
+        # 0.1.53：CLI 审批 → 页面弹窗
+        APPROVAL_MODE["on"] = True
+        page.wait_for_timeout(1500)
+        if not page.locator("#dbg-approval-modal.open").is_visible():
+            failures.append("CLI 审批没有弹出页面弹窗")
+        else:
+            if page.locator('#dbg-approval-modal .dbg-ap-detail').inner_text().find("npm run build") < 0:
+                failures.append("弹窗没显示审批内容（命令）")
+            for act in ("once", "turn", "deny"):
+                if page.locator('#dbg-approval-modal button[data-ap="%s"]' % act).count() != 1:
+                    failures.append("弹窗缺少审批选项：" + act)
+            page.locator('#dbg-approval-modal button[data-ap="deny"]').click()
+            page.wait_for_timeout(500)
+            if not APPROVALS:
+                failures.append("点「拒绝」没调用 /api/web/approve")
+            else:
+                try:
+                    sent = json.loads(APPROVALS[-1] or "{}")
+                except Exception:
+                    sent = {}
+                if sent.get("allow") is not False:
+                    failures.append("拒绝没有传 allow=false：%s" % (APPROVALS[-1],))
+        # 收起后同一 id 不再自动弹，浮条里能再展开
+        page.wait_for_timeout(800)
         if errors:
             failures.append("页面报错：" + "; ".join(errors[:3]))
         browser.close()
@@ -93,7 +141,7 @@ def main() -> int:
         for item in failures:
             print(" -", item)
         return 1
-    print("OK: 抽屉可开、配置可见、模型名走马灯、清单可展开")
+    print("OK: 抽屉可开、配置可见、模型名走马灯、清单可展开、审批弹窗可决策")
     return 0
 
 
