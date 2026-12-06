@@ -1306,12 +1306,6 @@ class Handler(BaseHTTPRequestHandler):
             }
         return {"ok": False, "models": [], "error": reason,
                 "modelsLast": self.session.models_last}
-        try:
-            data = json.loads(stdout or "{}")
-        except Exception:
-            return {"ok": False, "error": "返回格式无法解析"}
-        # 走到这里说明上面已经 return 过了（保留兜底，防止以后改动漏分支）
-        return {"ok": False, "models": [], "error": reason}
 
     def _doctor(self) -> dict:
         config = self.session.config

@@ -355,7 +355,7 @@ diag() {
       return 0
     fi
     curl -s -m 4 -H "X-Doubao-Bridge: $TOKEN" "$URL/api/web/state" | python3 -c '
-import json, sys
+import json, sys, time
 try:
     data = json.load(sys.stdin).get("data") or {}
 except Exception as exc:
@@ -367,6 +367,10 @@ pend = data.get("pending") or {}
 print("%-14s %s" % ("approval", (ap.get("tool") or "-") + " / " + (ap.get("operation") or "-")))
 print("%-14s %s" % ("pending", len(pend.get("items") or [])))
 print("%-14s %s" % ("服务版本", data.get("version")))
+seen = data.get("seen") or {}
+age = int(time.time() - float(seen.get("at") or 0)) if seen.get("at") else -1
+ua = str(seen.get("ua") or "")
+print("%-14s %s" % ("页面", ("%ds 前还有请求 · %s" % (age, ua[:40])) if age >= 0 else "还没有页面连上来"))
 '
   fi
 }
