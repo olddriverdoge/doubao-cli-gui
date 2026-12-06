@@ -990,6 +990,11 @@ class Handler(BaseHTTPRequestHandler):
             self._json(_logout(self.session.config))
         elif path == "/api/shutdown":
             self._json({"ok": True})
+            # 0.1.60：进程退出前先把本地 CLI 收掉，别留孤儿
+            try:
+                self.session.shutdown_runner()
+            except Exception:
+                pass
             threading.Thread(target=self.server.shutdown, daemon=True).start()
         else:
             self._json({"ok": False, "error": "未知接口"}, 404)

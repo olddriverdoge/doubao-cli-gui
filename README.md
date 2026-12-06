@@ -150,6 +150,30 @@ Available models: 自动, 豆包 2.1 Lite, …, DeepSeek V4.1 Flash, …
 
 **云端通讯不动**：不满足接管条件（无手势 / 探针模式 / 桥接离线）时，`fetch` 原样 `rawFetch.apply(...)` 放行给官方；我们只旁观、不改写响应，也不消费原始流（`res.clone()` 读副本）。
 
+## `doubao-gui stop` 说停了其实还在（0.1.60）
+
+Termux 上实测过一次：`stop` 打印「已停止」，`pgrep` 和 `curl` 都还在。两个原因叠在一起：
+
+1. `service.sh` 启动时没写 pid 文件；`setsid` 会 fork，`$!` 拿到的未必是真正的 `server.py`，stop 按 pid 杀了个空。
+2. 只靠 `/proc` 扫命令行，扫不到时仍然走到最后一行 `echo "已停止"`——把「找不到」当成了「已停止」。
+
+0.1.60 改成三步、并且说实话：
+
+- **先 `/api/shutdown`**：带 token 请服务自己收本地执行器再退出（`shutdown_runner()`，不止关 HTTP）。
+- **再按 pid 补刀**：`/proc` 扫到的 + pid 文件里的，去重；SIGTERM → 最多 3 秒 → SIGKILL。
+- **最后如实汇报**：端口还通就打印真实 PID 和 `kill -9 <pid>`，返回非 0，不再假报「已停止」。
+
+另外 `start` 成功后会把**真实** PID 写进 `gui.pid`（从 `/proc` 反查），`service.sh` 也会在 `exec` 前写 `$$`——两条路都能定位到进程。
+
+已经卡住的那一刻，先手动收掉再更新：
+
+```bash
+kill 29418          # 换成 pgrep 出来的那个 pid；不行就 kill -9
+cd ~/doubao-cli-gui && git pull --ff-only
+doubao-gui restart
+doubao-gui version  # 应该是 0.1.60
+```
+
 ## 怎么停、怎么重启（0.1.59）
 
 按你当初怎么起的，用对应那条：

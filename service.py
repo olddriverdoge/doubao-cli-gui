@@ -123,6 +123,8 @@ if [ "$(alive)" = "1" ]; then
 fi
 
 if command -v termux-wake-lock >/dev/null 2>&1; then termux-wake-lock 2>/dev/null || true; fi
+# exec 之后 pid 不变，先在 pid 文件里写下自己，doubao-gui stop 才有确定的落点
+echo $$ > "$(dirname "{log}")/gui.pid"
 exec setsid {python} {app}/server.py --port "$PORT" >> "{log}" 2>&1 < /dev/null
 """.format(app=app_dir, python=python, port=int(port), log=log_path)
 

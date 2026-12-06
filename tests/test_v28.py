@@ -17,8 +17,8 @@ class ScriptCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.59")
-        self.assertIn("// @version      0.1.59", self.js)
+        self.assertEqual(core.VERSION, "0.1.60")
+        self.assertIn("// @version      0.1.60", self.js)
 
     def test_lock_key_and_resolution(self) -> None:
         self.assertIn("cid: 'dbg.bridge.cid'", self.js)

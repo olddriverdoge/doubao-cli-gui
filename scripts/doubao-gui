@@ -69,6 +69,10 @@ start() {
   echo $! >"$PID_FILE"
   for _ in $(seq 1 48); do
     if [ "$(alive)" = "1" ]; then
+      REAL_PIDS="$(server_pids)"
+      if [ -n "$REAL_PIDS" ]; then
+        echo "$REAL_PIDS" | tr ' ' '\n' >"$PID_FILE"
+      fi
       echo "已启动：$URL"
       echo "日志：$LOG_FILE"
       hint_inject
@@ -81,41 +85,58 @@ start() {
   return 1
 }
 
-stop() {
+server_pids() {
   python3 - "$PORT" <<'PY' 2>/dev/null || true
 import os
-import signal
 import sys
+
 port = sys.argv[1]
+hits = []
 for entry in os.listdir("/proc"):
     if not entry.isdigit():
         continue
     try:
-        with open(f"/proc/{entry}/cmdline", "rb") as handle:
-            command = handle.read().decode("utf-8", "replace")
+        with open("/proc/%s/cmdline" % entry, "rb") as handle:
+            cmd = handle.read().decode("utf-8", "replace")
     except Exception:
         continue
-    if "server.py" in command and port in command:
-        try:
-            os.kill(int(entry), signal.SIGTERM)
-        except Exception:
-            pass
+    if "server.py" in cmd and "--port" in cmd and port in cmd:
+        hits.append(entry)
+print(" ".join(sorted(hits, key=int)))
 PY
+}
+
+stop() {
+  # 0.1.60：先让服务自己收执行器（/api/shutdown），再按 pid 补刀，最后如实汇报。
+  PIDS="$(server_pids)"
   if [ -f "$PID_FILE" ]; then
-    kill "$(cat "$PID_FILE")" 2>/dev/null || true
+    PIDS="$PIDS $(cat "$PID_FILE" 2>/dev/null)"
   fi
-  # 0.1.59：SIGTERM 后最多等 3 秒收执行器；还活着才 SIGKILL
-  for _ in $(seq 1 12); do
+  PIDS="$(printf '%s\n' $PIDS 2>/dev/null | sed '/^$/d' | sort -u | tr '\n' ' ')"
+  TOKEN="$(read_token)"
+  if [ -n "$TOKEN" ]; then
+    curl -s -m 3 -X POST -H "X-Doubao-Bridge: $TOKEN" "$URL/api/shutdown" >/dev/null 2>&1 || true
+  fi
+  for _ in $(seq 1 20); do
     [ "$(alive)" = "1" ] || break
     sleep 0.25
   done
-  if [ "$(alive)" = "1" ] && [ -f "$PID_FILE" ]; then
-    kill -9 "$(cat "$PID_FILE")" 2>/dev/null || true
-    sleep 0.3
+  if [ "$(alive)" = "1" ] && [ -n "$PIDS" ]; then
+    for pid in $PIDS; do kill "$pid" 2>/dev/null || true; done
+    for _ in $(seq 1 12); do
+      [ "$(alive)" = "1" ] || break
+      sleep 0.25
+    done
+  fi
+  if [ "$(alive)" = "1" ]; then
+    for pid in $PIDS; do kill -9 "$pid" 2>/dev/null || true; done
+    sleep 0.5
   fi
   rm -f "$PID_FILE"
   if [ "$(alive)" = "1" ]; then
-    echo "仍在监听 $PORT，可能被别的进程占用"
+    echo "没停掉：$PORT 还在监听"
+    echo "  进程：$(server_pids)"
+    echo "  手动：kill -9 $(server_pids)"
     return 1
   fi
   echo "已停止"
