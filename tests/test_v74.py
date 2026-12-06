@@ -37,8 +37,10 @@ class InternalNameCase(unittest.TestCase):
 
 
 class InternalAllowCase(unittest.TestCase):
-    def test_default_off(self):
-        self.assertFalse(make_session().config.get("auto_approve_internal"))
+    def test_default_on_since_0_1_82(self):
+        # 0.1.74 时默认关；0.1.82 起默认开——CLI 骨架文件的审批不该问人，
+        # 问人就会撞上 CLI 自己的审批超时，整轮直接起不来。
+        self.assertTrue(make_session().config.get("auto_approve_internal"))
 
     def test_approve_internal_sets_config(self):
         session = make_session()

@@ -30,13 +30,16 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.81"
+VERSION = "0.1.82"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
 # 表现为「弹窗都点成功了，然后整轮没了」。凡是需要人工确认的权限模式，都给个保底值，
 # 别让「人还没看完」变成「任务失败」。FullAccess 没人参与，按配置原值走。
 APPROVAL_TIMEOUT_FLOOR = 900
+# 0.1.82：一次点击最多连答几条审批。上限是为了防止终端重绘把提示重复计入、
+# 多写的 y 漏到后面的真实操作上。
+MAX_APPROVAL_BURST = 16
 
 # CLI 每轮开头会给自己写记账文件（trajectory.jsonl / memory / MEMORY.md / attachments），
 # 这些不是用户的文件操作，却一样会弹审批。前端据此显示「这是 CLI 自己的记账」提示。
@@ -85,6 +88,10 @@ DEFAULT_CONFIG = {
     # 默认不自动放行任何审批：GUI 负责把每个审批交给用户确认，
     # 想省事就用审批卡上的“本轮都允许”。
     "auto_approve": [],
+    # 0.1.82：CLI 每轮开头会为自己的运行脚手架（trajectory/MEMORY/board/scratch…）
+    # 逐个问审批，首次一轮 14 条。这些不是用户的文件，问人只会把人拖进
+    # 「还没点完 CLI 自己就超时」的死局，所以默认放行；真正的文件/命令照旧问人。
+    "auto_approve_internal": True,
     # 0.1.12：请求级选项，只作用于本轮消息，不改 CLI 的默认
     "skills": True,
     "enterprise": False,
@@ -223,6 +230,11 @@ class Turn:
     error: str = ""
     exit_code: Optional[int] = None
     approval: Optional[dict] = None
+    # 0.1.82：终端里出现过的 [y/N] 总条数 / 已经答过的条数。
+    # 旧逻辑只认「缓冲区末尾那一条」，一批提示同时刷出来时前面的直接被丢掉，
+    # CLI 那边就是 PERMISSION_DENIED。
+    prompts_total: int = 0
+    prompts_answered: int = 0
     finished: bool = False
     sent: bool = False
     accepted: bool = False
@@ -319,9 +331,9 @@ class Runner:
         配置比保底大就按配置。
         """
         configured = int(self.config.get("timeout") or 600)
-        mode = str(self.config.get("permission") or "ask_risky")
-        if mode == "always_allow":
-            return configured
+        # 0.1.82：FullAccess 以前直接返回配置值。但 FullAccess 起手也要人点一次
+        # 「Enable FullAccess for this turn」，加上开场的脚手架审批，150 秒这种配置
+        # 会被审批吃光。审批是人点的，就得给这口钟留余量，与权限模式无关。
         return max(configured, APPROVAL_TIMEOUT_FLOOR)
 
     def _wait_flags(self) -> List[str]:
@@ -485,10 +497,9 @@ class Runner:
         events: "queue.Queue" = queue.Queue()
         stop_flag = threading.Event()
         err_text = ""
-        consumed = 0
 
         def ingest(kind: str, chunk: bytes) -> None:
-            nonlocal err_text, consumed
+            nonlocal err_text
             text = chunk.decode("utf-8", "replace")
             if kind in ("err", "merged"):
                 err_text += text
@@ -497,11 +508,17 @@ class Runner:
                 # 终端的硬折行会在句子中间插换行（ConPTY 尤其明显，可能把
                 # "[y/N]" 拆成 "[" + 换行 + "y/N]"），匹配前先把折行还原。
                 flow = _unwrap(clean)
-                if turn.approval is None and OPEN_RE.search(flow[consumed:]):
-                    turn.approval = self._parse_approval(flow)
-                    turn.phase = "待审批"
-                    consumed = len(flow)
-                    self.on_event("approval", turn)
+                # 0.1.82：以前只在「缓冲区末尾」匹配 [y/N]，一批审批连着刷出来时
+                # 只有最后一条能被看到，前面几条没人答 → CLI 直接判 PERMISSION_DENIED
+                # → workspace_ready=false → 整轮起不来 → 干等到 --timeout。
+                # 现在按出现次数记账，条数一变就说明又来了新提示。
+                total = flow.count("[y/N]")
+                if total > turn.prompts_total:
+                    turn.prompts_total = total
+                    if turn.approval is None:
+                        turn.approval = self._parse_approval(flow)
+                        turn.phase = "待审批"
+                        self.on_event("approval", turn)
             if kind == "out":
                 turn.stdout_buf += text
             elif kind == "merged":
@@ -721,8 +738,14 @@ class Runner:
             return False
         # Windows 的 ConPTY 用 CRLF 交回车；POSIX 上多一个 \r 可能被当成两次回车
         enter = b"\r\n" if term_io.IS_WIN else b"\n"
-        if not turn.term.write((b"y" if allowed else b"n") + enter):
+        # 0.1.82：终端里已经刷出来的提示有几条没答，就答几条（最多一圈）。
+        # 只答 1 条时，剩下的提示会一直挂到 CLI 自己的审批超时被拒。
+        outstanding = max(0, getattr(turn, "prompts_total", 0)
+                          - getattr(turn, "prompts_answered", 0))
+        count = min(max(1, outstanding), MAX_APPROVAL_BURST)
+        if not turn.term.write(((b"y" if allowed else b"n") + enter) * count):
             return False
+        turn.prompts_answered = getattr(turn, "prompts_answered", 0) + count
         turn.approval = None
         turn.phase = "执行中"
         return True
@@ -945,7 +968,21 @@ def is_internal_apply(tool: str, operation: str) -> bool:
         return False
     match = re.search(r"\(([^)]*)\)", str(operation or ""))
     name = (match.group(1).strip() if match else str(operation or "").strip())
-    return name in INTERNAL_APPLY_NAMES
+    if not name:
+        return False
+    # 0.1.82：CLI 有时给的是带路径的目标（.sessions/<cid>/agents/<aid>/MEMORY.md），
+    # 旧逻辑拿整串去比对，永远命中不了集合，于是脚手架写入被当成「用户文件」问人，
+    # 人还没点完 CLI 就判 PERMISSION_DENIED。
+    base = name.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    if base in INTERNAL_APPLY_NAMES or name in INTERNAL_APPLY_NAMES:
+        return True
+    posix = name.replace("\\", "/")
+    # 落在脚手架目录里的一律算（scratch/tool-results/x.json 之类）
+    head = posix.lstrip("./").split("/", 1)[0]
+    if head in INTERNAL_APPLY_NAMES:
+        return True
+    # 落在 CLI 自己的 .sessions 目录下的一律算
+    return ".sessions/" in posix
 
 
 def meaningful_tail(raw: str, limit: int = 6) -> List[str]:
@@ -1739,6 +1776,30 @@ class Session:
         elif kind == "turn_end":
             self._finish(turn)
 
+    @staticmethod
+    def _workspace_denied(turn) -> str:
+        """把「工作区脚手架审批没批全」从终端尾巴里认出来。
+
+        0.1.82：真机上整轮卡死的真身就是这个——journal 里写着
+        `PERMISSION_DENIED: Permission approval is required for workspace changes.`
+        和 `PARTIAL_FAILURE: 4 of 14 operations failed`，回执却只有一句 timeout，
+        于是所有人都在怀疑「是不是推理太久」「是不是 timeout 太短」。
+        """
+        raw = str(getattr(turn, "raw_err", "") or "")
+        low = raw.lower()
+        if "operations failed" not in low and "approval is required for workspace changes" not in low:
+            return ""
+        detail = ""
+        m = re.search(r"\d+ of \d+ operations failed", raw)
+        if m:
+            detail = m.group(0)
+        return ("这一轮没有启动：CLI 开头那批工作区操作没拿到审批，被直接判了 "
+                "PERMISSION_DENIED（%s），workspace_ready=false，所以一条命令都没跑，"
+                "最后只剩 --timeout 到点。\n"
+                "0.1.82 起这些脚手架不再弹给人（默认自动放行），并且一次点击会"
+                "把已经刷出来的审批全部答完；升级后直接重发即可。"
+                % (detail or "部分操作被拒"))
+
     def _maybe_auto_approve(self) -> None:
         approval = self.approval
         if not approval:
@@ -1844,10 +1905,18 @@ class Session:
         elif turn.error:
             message = turn.error
             lowered = message.lower()
+            # 0.1.82：这一轮根本没启动（workspace_ready=false）时，回执只说 timeout，
+            # 人会以为是任务跑太久。真正的证据在终端尾巴里：CLI 的工作区操作被拒。
+            denied = self._workspace_denied(turn)
             # 只有「连接被掐断」才值得续等；CLI 自己超时中止的那一轮服务端已经收尾，
             # 续等只会拿到 cancelled，反而把人拖在假「还在跑」上。
             recoverable = any(key in lowered for key in ("timeout", "terminated", "disconnect", "econnreset"))
-            if "terminated" in lowered:
+            # 整轮没启动的，续等也是白续（服务端那一轮根本没建任务），直接报因。
+            if denied:
+                recoverable = False
+            if denied:
+                message = denied
+            elif "terminated" in lowered:
                 message = "连接中断（terminated）。任务仍在服务端：要用「续等」接管，不要重发"
             elif "timeout" in lowered:
                 # 0.1.72：CLI 的 --timeout 到点会中止这一轮（等审批的时间也计入）。

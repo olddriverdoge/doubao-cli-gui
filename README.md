@@ -226,6 +226,50 @@ Tampermonkey → 该脚本 →「检查更新」即可升到当前服务版本�
 
 看到这句就说明：页面行为对应的不是这份代码。
 
+## 一句话也卡到超时：整轮压根没启动（0.1.82）
+
+真机现象：发一句「运行 date」，页面显示已发送、浮条一直是「执行中」，
+等到 `--timeout` 到点，回执写 `status: unknown / error: timeout`。
+看着像推理慢，实际上**一条命令都没派发**。
+
+证据不在回执里，在 CLI 的 runtime journal（`cli-*.json`）：
+
+```
+error_code: PERMISSION_DENIED
+error_message: Permission approval is required for workspace changes.
+error_code: PARTIAL_FAILURE
+error_message: 4 of 14 operations failed
+```
+
+CLI 每轮开头会为自己的运行脚手架（`.sessions/<cid>/agents/<aid>/` 下的
+trajectory / MEMORY.md / board.md / findings.jsonl / scratch / tool-results …）
+逐个问审批，首次一轮 14 条。没有及时获批的操作直接被拒，
+`workspace_ready = false`，这一轮连任务都没建，只剩 `--timeout` 在数。
+
+三处叠加：
+
+1. `is_internal_apply` 只拿 `(…)` 里的整串名字去比对集合。CLI 有时给的是
+   带路径的目标（`.sessions/…/MEMORY.md`），永远命中不了，于是脚手架写入被
+   当成「你的文件」弹出来问人；
+2. 页面只有一个审批槽，`[y/N]` 又只在缓冲区**末尾**匹配。一批提示连着刷出来时
+   只有最后一条能被看到，前面的没人答；
+3. `cli_timeout()` 对 FullAccess 直接返回配置值。但 FullAccess 起手也要人点一次
+   `Enable FullAccess for this turn`，配置成 150 秒时这口钟全被审批吃掉。
+
+0.1.82：
+
+- `is_internal_apply` 认路径：取 basename、认脚手架目录前缀、认 `.sessions/`；
+- 审批按「终端里出现过几条 `[y/N]`」记账，不再只认末尾一条；一次点击把当前
+  所有未答的提示按顺序答完（上限 16 条，防止终端重绘重复计入）；
+- `auto_approve_internal` 默认开：脚手架不再问人，真正的文件/命令照旧问；
+- `cli_timeout()` 对所有权限模式都套 `APPROVAL_TIMEOUT_FLOOR`（900 秒）保底；
+- 收轮时如果尾巴里有 `operations failed` / `approval is required for workspace
+  changes`，直接说明「这一轮没有启动 · 工作区审批没跟上（N of M operations
+  failed）」，不再统一显示成「CLI 超时」。
+
+排查口径：再遇到「发出去了但一直不动」，先看最新 journal 有没有
+`PERMISSION_DENIED` / `PARTIAL_FAILURE`——有就是审批没跟上，没有才去查网络和模型。
+
 ## 补充信息可选「新消息续答」+ 安装器默认分支修正（0.1.79）
 
 - `sessions answer` 在 0.23.3/0.23.4 确实不存在（云主机复核）。0.1.79 起

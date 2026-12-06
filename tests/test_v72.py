@@ -36,9 +36,11 @@ class TimeoutFloorCase(unittest.TestCase):
         runner = core.Runner(make_config(timeout=2400), lambda e: None)
         self.assertEqual(runner.cli_timeout(), 2400)
 
-    def test_full_access_keeps_raw_value(self):
+    def test_full_access_also_gets_floor(self):
+        # 0.1.82：FullAccess 起手也要人点一次 Enable FullAccess，加上开场脚手架审批，
+        # 150 秒会被审批吃光，所以保底对所有权限模式生效。
         runner = core.Runner(make_config(timeout=150, permission="always_allow"), lambda e: None)
-        self.assertEqual(runner.cli_timeout(), 150)
+        self.assertEqual(runner.cli_timeout(), core.APPROVAL_TIMEOUT_FLOOR)
 
     def test_wait_flags_use_effective_value(self):
         runner = core.Runner(make_config(timeout=150), lambda e: None)
