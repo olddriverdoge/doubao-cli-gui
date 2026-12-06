@@ -186,6 +186,19 @@ Tampermonkey → 该脚本 →「检查更新」即可升到当前服务版本�
 
 看到这句就说明：页面行为对应的不是这份代码。
 
+## 真机实测：`doubao-gui probe`（0.1.68）
+
+不用截图、不用开 DevTools，一条命令把 8989 的只读链路走一遍：
+
+```
+doubao-gui probe                # ping / state / models?force=1
+doubao-gui probe --watch 120    # 之后两分钟里你在页面点发送，它记录每次状态迁移
+```
+
+输出是逐行 JSON，可以直接贴回来定位卡在哪一步。`--watch` 只观测，**不会伪造 intent**：
+发送仍然只认页面点出来的那一次（`X-Doubao-Bridge-Source: userscript` + 一次性 intent），
+探测器拿不到也不需要这个权限。
+
 ## Termux 扫不到「谁占端口」（0.1.67）
 
 真机 `doubao-gui diag` 出现过这种组合：`端口 8989 在听`、`进程 27022 (共 1 个)`，

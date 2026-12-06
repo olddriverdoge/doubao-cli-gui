@@ -294,6 +294,13 @@ service_cmd() {
   python3 service.py "$1" --app "$APP_DIR" --port "$PORT" ${2:-}
 }
 
+probe() {
+  # 0.1.68：真机一条命令跑完整链路：ping → state → models → 发一条 → 轮询到出结果
+  # 只读 + 一次真实发送，不碰配置、不换端口、不重启服务。
+  cd "$APP_DIR" || return 1
+  python3 scripts/live_probe.py "$@"
+}
+
 diag() {
   # 0.1.64：一条命令回答「到底卡在哪」——版本/端口/进程/配置/状态/日志
   # 0.1.67：端口状态只探一次。之前上下两段各探一次，中间被 stop 打断时
@@ -434,6 +441,10 @@ case "${1:-start}" in
   diag|doctor)
     diag
     ;;
+  probe)
+    shift
+    probe "$@"
+    ;;
   install-service)
     service_cmd install
     ;;
@@ -456,6 +467,7 @@ case "${1:-start}" in
     echo "用法：doubao-gui [start|stop|restart|status|version|cfg|bridge|serve|open|logs|run]"
     echo "      doubao-gui install-service|uninstall-service|service-status   # 常驻服务"
     echo "      doubao-gui diag                                               # 卡住时先跑这个"
+    echo "      doubao-gui probe [--send 文本] [--timeout 秒]                 # 真机全链路实测"
     exit 2
     ;;
 esac
