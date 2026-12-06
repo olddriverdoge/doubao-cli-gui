@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.58：把 GUI + 本地 CLI 注册成常驻服务，重启后能接回没跑完的那一轮。"""
+"""0.1.59：把 GUI + 本地 CLI 注册成常驻服务，重启后能接回没跑完的那一轮。"""
 import io
 import json
 import os
@@ -33,7 +33,7 @@ class UnitCase(unittest.TestCase):
         boot = service.termux_boot_text("/data/app", "/usr/bin/python3", 8989, "/tmp/s.log")
         self.assertIn("sv up doubao-gui", boot)
         self.assertIn("nohup", boot)
-        # 0.1.58：runsvdir 没起时 sv 只会报 supervise/ok 不存在，开机脚本要先拉起它
+        # 0.1.59：runsvdir 没起时 sv 只会报 supervise/ok 不存在，开机脚本要先拉起它
         self.assertIn("runsvdir", boot)
         self.assertIn('pgrep -f "runsvdir $SVDIR"', boot)
 
@@ -49,7 +49,7 @@ class UnitCase(unittest.TestCase):
         self.assertIn("setsid", text)
         self.assertIn('server.py --port "$PORT"', text)
         self.assertIn("8989", text)
-        # 0.1.58：重复执行是安全的，端口活着就直接退出
+        # 0.1.59：重复执行是安全的，端口活着就直接退出
         self.assertIn('if [ "$(alive)" = "1" ]', text)
         self.assertIn("exit 0", text)
 
@@ -78,7 +78,7 @@ class InstallCase(unittest.TestCase):
             self.assertTrue(os.path.isfile(path), path)
             self.assertTrue(os.stat(path).st_mode & stat.S_IXUSR, path)
         self.assertTrue(os.path.isfile(os.path.join(home, ".termux", "boot", "doubao-gui.sh")))
-        # 0.1.58：run 脚本必须在 $PREFIX/var/service，不能在 $HOME/var/service
+        # 0.1.59：run 脚本必须在 $PREFIX/var/service，不能在 $HOME/var/service
         run = os.path.join(prefix, "var", "service", "doubao-gui", "run")
         self.assertIn(run, result["files"])
         self.assertFalse(os.path.exists(os.path.join(home, "var", "service", "doubao-gui", "run")))
@@ -171,6 +171,40 @@ class RestoreCase(unittest.TestCase):
             saved = json.loads(handle.read())
         self.assertEqual(saved["last_run"], "run-77")
         self.assertEqual(saved["last_conversation"], "38456728798990594")
+
+
+class StopCase(unittest.TestCase):
+    def test_shutdown_runner_kills_child_only(self) -> None:
+        class FakeRunner:
+            def __init__(self):
+                self.alive_flag = True
+                self.stopped = 0
+                self.abandoned = 0
+
+            def alive(self):
+                return self.alive_flag
+
+            def stop(self):
+                self.stopped += 1
+                self.alive_flag = False
+                return True
+
+            def abandon(self):
+                self.abandoned += 1
+                return True
+
+        session = object.__new__(core.Session)
+        session.runner = FakeRunner()
+        session.status = "running"
+        session.phase = "执行中"
+        session.shutdown_runner()
+        self.assertEqual(session.runner.stopped, 1)
+        self.assertEqual(session.runner.abandoned, 0)
+        self.assertEqual(session.status, "stopped")
+
+    def test_server_handles_sigterm(self) -> None:
+        self.assertIn("signal.signal(signal.SIGTERM, _on_term)", SERVER)
+        self.assertIn("session.shutdown_runner()", SERVER)
 
 
 class WiringCase(unittest.TestCase):

@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.58"
+VERSION = "0.1.59"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -1745,6 +1745,26 @@ class Session:
         self._notice("已补充，继续执行")
         self.emit(self._status_event())
         return {"ok": True, "answered": True, "following": True}
+
+    def shutdown_runner(self) -> None:
+        """服务被显式停止时收掉本地执行器，别留下孤儿 doubao 进程。
+
+        只杀本地 PTY 里的进程，不动云端那一轮：重启后 restore_last_run()
+        还能用 sessions wait 把云端还在跑的那条接回来。
+        """
+        try:
+            if self.runner.alive():
+                self.runner.stop()
+                for _ in range(20):
+                    if not self.runner.alive():
+                        break
+                    time.sleep(0.1)
+                if self.runner.alive():
+                    self.runner.abandon()
+        except Exception:
+            pass
+        self.status = "stopped"
+        self.phase = "服务已停止"
 
     def _remember_run(self) -> None:
         """0.1.55：把会话号与 runId 落到 config。

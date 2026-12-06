@@ -103,9 +103,17 @@ for entry in os.listdir("/proc"):
 PY
   if [ -f "$PID_FILE" ]; then
     kill "$(cat "$PID_FILE")" 2>/dev/null || true
-    rm -f "$PID_FILE"
   fi
-  sleep 0.6
+  # 0.1.59：SIGTERM 后最多等 3 秒收执行器；还活着才 SIGKILL
+  for _ in $(seq 1 12); do
+    [ "$(alive)" = "1" ] || break
+    sleep 0.25
+  done
+  if [ "$(alive)" = "1" ] && [ -f "$PID_FILE" ]; then
+    kill -9 "$(cat "$PID_FILE")" 2>/dev/null || true
+    sleep 0.3
+  fi
+  rm -f "$PID_FILE"
   if [ "$(alive)" = "1" ]; then
     echo "仍在监听 $PORT，可能被别的进程占用"
     return 1

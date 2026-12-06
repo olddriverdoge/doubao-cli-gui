@@ -15,6 +15,7 @@ import os
 import queue
 import re
 import secrets
+import signal
 import shutil
 import subprocess
 import sys
@@ -1882,10 +1883,27 @@ def serve(host: str, port: int, open_url: bool, bin_override: str = "", bin_args
         except Exception:
             pass
 
+    def _on_term(signum, frame) -> None:
+        # 0.1.59：Ctrl+C / kill 时先收掉本地 CLI，再退出，别留孤儿进程占着网关
+        try:
+            session.shutdown_runner()
+        except Exception:
+            pass
+        try:
+            _unregister_instance()
+        except Exception:
+            pass
+        sys.stderr.write("已停止（本地执行器已收）\n")
+        os._exit(0)
+
+    try:
+        signal.signal(signal.SIGTERM, _on_term)
+    except Exception:
+        pass
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:
-        print("\n已停止")
+        _on_term(0, None)
     finally:
         server.server_close()
     return 0

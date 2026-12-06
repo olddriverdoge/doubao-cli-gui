@@ -150,6 +150,21 @@ Available models: 自动, 豆包 2.1 Lite, …, DeepSeek V4.1 Flash, …
 
 **云端通讯不动**：不满足接管条件（无手势 / 探针模式 / 桥接离线）时，`fetch` 原样 `rawFetch.apply(...)` 放行给官方；我们只旁观、不改写响应，也不消费原始流（`res.clone()` 读副本）。
 
+## 怎么停、怎么重启（0.1.59）
+
+按你当初怎么起的，用对应那条：
+
+| 起法 | 停 | 重启 | 看状态 |
+| --- | --- | --- | --- |
+| `service.sh` / `doubao-gui start` | `doubao-gui stop` | `doubao-gui restart` | `doubao-gui status` |
+| termux-services（`sv`） | `SVDIR=$PREFIX/var/service sv down doubao-gui` | `sv restart doubao-gui` | `sv status doubao-gui` |
+| systemd | `systemctl --user stop doubao-gui` | `systemctl --user restart doubao-gui` | `systemctl --user status doubao-gui` |
+
+- **sv 管的服务别用 `doubao-gui stop`**：runsvdir 看进程没了会立刻拉起来，看起来像“停不掉”。要先 `sv down`（它会写 `down` 文件，阻止自动拉起），再 `sv up` 恢复。
+- 0.1.59 起 `doubao-gui stop` 是**优雅停**：先 SIGTERM，服务收到后收掉本地 CLI 执行器再退出；最多等 3 秒，还活着才 SIGKILL。不会再把 `doubao` 子进程留成孤儿占着网关。
+- **停止会打断正在跑的那一轮**（本地执行器是你亲手停的）。重启后 `restore_last_run()` 只在云端还标着 running 时用 `sessions wait` 接回；本地没上报完的工具输出补不回来。
+- 停没停干净，看两个：`pgrep -af 'server.py --port 8989'` 为空、`curl -s http://127.0.0.1:8989/api/web/ping` 连不上。
+
 ## service.sh 会不会“每次开 Termux 自动起”（0.1.58）
 
 不会——它只是一条启动命令。三种“自动”要分开看：
