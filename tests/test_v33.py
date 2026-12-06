@@ -17,9 +17,9 @@ class JumpCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.61")
-        self.assertIn("var SCRIPT_VERSION = '0.1.61';", self.js)
-        self.assertIn("// @version      0.1.61", self.js)
+        self.assertEqual(core.VERSION, "0.1.62")
+        self.assertIn("var SCRIPT_VERSION = '0.1.62';", self.js)
+        self.assertIn("// @version      0.1.62", self.js)
 
     def test_no_auto_navigation_after_send(self) -> None:
         self.assertNotIn("setTimeout(function () { jump(r.conversationId || cid); }", self.js)

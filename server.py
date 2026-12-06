@@ -652,6 +652,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        port = int(getattr(self.server, "server_address", ("", 8989))[1] or 8989)
+        update_url = "http://127.0.0.1:%d/api/web/userscript?t=%s" % (port, token)
+        # 0.1.62：带上 updateURL/downloadURL，Tampermonkey 才能「检查更新」直接升，
+        # 不用每次让人重新装一遍——之前脚本版本落后会表现成各种「怎么又没反应」。
+        if "// ==/UserScript==" in script and "@updateURL" not in script:
+            script = script.replace(
+                "// ==/UserScript==",
+                "// @updateURL    %s\n// @downloadURL  %s\n// ==/UserScript==" % (update_url, update_url),
+                1,
+            )
         head = ('// 本地桥接 token 已内置；换 token 后重新下载一次。\n'
                 'window.__DBG_BRIDGE_TOKEN__ = "%s";\n' % token)
         body = (head + script).encode("utf-8")

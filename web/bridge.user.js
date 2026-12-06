@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.61
+// @version      0.1.62
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.61';
+  var SCRIPT_VERSION = '0.1.62';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -691,7 +691,8 @@
     shownApproval: '',
     ackInput: '',        // 0.1.54：补充信息同样的规则
     shownInput: '',
-    baseTitle: ''
+    baseTitle: '',
+    verWarned: false
   };
 
   var DOCK_ID = 'dbg-dock';
@@ -2214,6 +2215,12 @@
         S.offline = false;
         S.offlineSince = 0;
         toast('本地桥接已连上，接管输入框');
+        // 0.1.62：脚本落后时，很多「怎么没反应」都是这个原因，先说清楚
+        var serverVer = String((S.data && S.data.version) || '');
+        if (serverVer && SCRIPT_VERSION && serverVer !== SCRIPT_VERSION && !S.verWarned) {
+          S.verWarned = true;
+          toast('脚本 ' + SCRIPT_VERSION + ' ≠ 服务 ' + serverVer + '：请更新用户脚本（Tampermonkey 检查更新，或重装 /api/web/userscript）', 'warn');
+        }
         dockGeometry();
       }
     }).catch(function (err) {

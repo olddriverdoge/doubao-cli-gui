@@ -150,6 +150,27 @@ Available models: 自动, 豆包 2.1 Lite, …, DeepSeek V4.1 Flash, …
 
 **云端通讯不动**：不满足接管条件（无手势 / 探针模式 / 桥接离线）时，`fetch` 原样 `rawFetch.apply(...)` 放行给官方；我们只旁观、不改写响应，也不消费原始流（`res.clone()` 读副本）。
 
+## 脚本怎么更新（0.1.62）
+
+以前用户脚本没有 `@updateURL`，Tampermonkey「检查更新」永远说没有新版本——于是页面跑的还是旧脚本，看起来像代码没生效（0.1.61 那个输入框消失的问题，如果脚本没更新就永远好不了）。
+
+现在 `/api/web/userscript` 下载下来的脚本头部会带上：
+
+```
+// @updateURL    http://127.0.0.1:8989/api/web/userscript?t=<token>
+// @downloadURL  http://127.0.0.1:8989/api/web/userscript?t=<token>
+```
+
+Tampermonkey → 该脚本 →「检查更新」即可升到当前服务版本，不用重装。
+
+另外，状态里 `version`（服务端）和脚本自报的 `SCRIPT_VERSION` 不一致时，浮条会提示一次：
+
+```
+脚本 0.1.60 ≠ 服务 0.1.62：请更新用户脚本
+```
+
+看到这句就说明：页面行为对应的不是这份代码。
+
 ## 浮条输入框不见了：class 撞名（0.1.61）
 
 0.1.54 加「补充信息」提示条时，我给它写了 `class="dbg-input"`——这个 class 本来是**发送输入框**（`textarea.dbg-input`）的。于是 `paint()` 里 `dock.querySelector('.dbg-input')` 抓到的是提示条，`style.display = hasAsk ? 'block' : 'none'` 每 1.2 秒把发送框设成 `display:none`，表现就是「浮条突然没有输入框」。

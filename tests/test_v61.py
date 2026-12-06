@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.61：补充信息条和发送框撞 class，导致浮条输入框被 paint 藏掉。"""
+"""0.1.62：补充信息条和发送框撞 class，导致浮条输入框被 paint 藏掉。"""
 import io
 import os
 import sys
@@ -41,9 +41,18 @@ class DockCase(unittest.TestCase):
         self.assertIn("if (S.offline || S.needToken) { hideApprovalModal(); return; }", JS)
         self.assertIn("if (S.offline || S.needToken) { hideInputModal(); return; }", JS)
 
+    def test_update_url_injected(self) -> None:
+        server = io.open(os.path.join(ROOT, "server.py"), encoding="utf-8").read()
+        self.assertIn("@updateURL", server)
+        self.assertIn("@downloadURL", server)
+
+    def test_script_version_mismatch_warns(self) -> None:
+        self.assertIn("verWarned", JS)
+        self.assertIn("请更新用户脚本", JS)
+
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.61")
-        self.assertIn("var SCRIPT_VERSION = '0.1.61';", JS)
+        self.assertEqual(core.VERSION, "0.1.62")
+        self.assertIn("var SCRIPT_VERSION = '0.1.62';", JS)
 
 
 if __name__ == "__main__":
