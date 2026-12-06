@@ -106,13 +106,15 @@ class ApplyCase(unittest.TestCase):
         with open(os.path.join(self.dir, "app.py")) as handle:
             self.assertEqual(handle.read(), "value = 1\nprint(value)\n")
 
-    def test_non_git_dir_uses_patch(self):
+    def test_non_git_dir_still_uses_git_apply(self):
+        # 0.1.91：不是仓库也走 git apply（cwd 就是根），不再看有没有 .git
         path = os.path.join(self.dir, "note.txt")
         with open(path, "w") as handle:
             handle.write("alpha\nbeta\n")
         patch = "--- a/note.txt\n+++ b/note.txt\n@@ -1,2 +1,2 @@\n-alpha\n+ALPHA\n beta\n"
         summary = core.apply_blocks(self.dir, [patch])
         self.assertIn("已应用", summary)
+        self.assertIn("git apply", summary)
         with open(path) as handle:
             self.assertEqual(handle.read(), "ALPHA\nbeta\n")
 

@@ -276,13 +276,36 @@ Tampermonkey → 该脚本 →「检查更新」即可升到当前服务版本�
 ````
 
 - `extract_apply_blocks()`：认 `apply` / `patch` / `diff` 三种标记，按顺序取，含 NUL 的块直接丢。
-- `apply_blocks()`：**先预检后落盘**。有 `.git` 走 `git apply --check` → `git apply`；
-  不是仓库退回 `patch -p1 --batch --forward --dry-run` → 真打。预检失败原样回报 stderr，
-  文件一个字节都不动；中途异常也删临时文件。
+- `apply_blocks()`：**先预检后落盘**，预检失败原样回报，文件一个字节都不动。
 - 顺序变成 **写 → 取 → 改 → 执行 → 读**：diff 要打在取回的文件上、赶在跑测试和读产物之前。
 - 协议补一句：块里不要出现三连续反引号，要整份写含围栏的文件改用 `fetch`。
 
 传输量从此只跟改动大小有关，跟文件多大无关。
+
+## apply 的判定归位：不看有没有 `.git`，只报实测（0.1.91）
+
+0.1.90 用 `workspace/.git` 是否存在决定走 `git apply` 还是 `patch`。这是借来的稳：
+同一个工作区，删掉一个跟代码无关的 `.git`，同一个补丁的手感就变了。实测两种判法结论相反：
+
+```text
+git apply --check  →  error: patch does not apply         (拒绝)
+patch --dry-run    →  Hunk #1 succeeded at 1 with fuzz 1  (通过，打到别处)
+patch -F0          →  Hunk #1 FAILED                      (拒绝)
+```
+
+`patch` 默认允许 2 级模糊，上下文对不上也能硬挪。所以 0.1.91 收敛成一条路：
+
+- **只看有没有 `git` 这个程序，不看是不是仓库**。`git apply` 不要求 cwd 是仓库，cwd 就是根；
+  在非仓库目录实测 `--check` 与真打都正常。
+- 没有 git 时才退回 `patch -p1 --batch --forward -F0`：零模糊度，和 git apply 一样严格，
+  只是多文件时不保证原子；真失败会实测出哪些文件已被改动。
+- **基址由 diff 自己决定**：`apply_bases()` 给出「工作区 → 代码目录 → 家目录」，
+  `pick_apply_root()` 按 target 存在性打分选（文件存在 2 分、父目录存在 1 分，同分取靠前的）。
+  于是 `--- a/core.py` 能直接改项目本身，`--- a/relay-handoff/x.txt` 仍落在工作区。
+- **回灌只报实测**：落盘后重算每个 target 的 sha1，写「旧 → 新（字节, 行数）」，
+  删除写「已删除」、新增写「新建」。不再复述补丁里写了什么。
+- 删除也能报准：`+++ /dev/null` 时从 `--- a/path` 取文件名。
+
 
 ## 状态卡住自愈 + SSE 空流按状态关闭（0.1.90）
 

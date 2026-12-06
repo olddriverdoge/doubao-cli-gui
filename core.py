@@ -34,7 +34,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.90"
+VERSION = "0.1.91"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -187,7 +187,8 @@ EXEC_RELAY_PROTOCOL = (
     "再给链接（一行一个：URL [目标路径] [sha1=...]，一次最多 8 个）：\n"
     "```fetch\nhttps://aka.doubaocdn.com/s/xxxx  docs/a.zip  sha1=...\n```\n"
     "5) 要改已存在的文件，给统一 diff（`--- a/x` / `+++ b/x` 头，一次最多 4 份）。"
-    "先预检再落盘，失败不动文件，失败原因会回灌：\n"
+    "先预检再落盘，失败不动文件；路径写相对路径（相对工作区，或代码目录里的文件名），"
+    "系统按文件实际在哪选根，回灌只写实测的 sha1 前后值：\n"
     "```apply\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+new\n```\n"
     "块里不要出现三连续反引号（会提前结束块）；要整份写含围栏的文件，走 fetch。\n"
     "系统会在用户机器上按「写 → 取 → 改 → 执行 → 读」的顺序真实落盘 / 下载 / "
@@ -1345,20 +1346,110 @@ def extract_apply_blocks(text: str, limit: int = MAX_APPLY_BLOCKS) -> List[str]:
     return out
 
 
+def _diff_name(line: str) -> str:
+    """从 `--- a/x.txt` / `+++ b/x.txt` 里取路径；`/dev/null` 返回空串。"""
+    raw = line.strip().split("\t")[0].strip()
+    if len(raw) > 1 and raw.startswith('"') and raw.endswith('"'):
+        raw = raw[1:-1]
+    if not raw or raw == "/dev/null":
+        return ""
+    while raw.startswith("./"):
+        raw = raw[2:]
+    if raw.startswith(("a/", "b/")):
+        raw = raw[2:]
+    return raw
+
+
 def patch_targets(patch: str) -> List[str]:
-    """从 `+++ b/path` 行里抠出会被改到的文件，只用于回灌汇报。"""
+    """0.1.91：这份 diff 会碰到哪些文件。
+
+    改/新增看 `+++ b/path`；删除时 `+++` 是 /dev/null，改看 `--- a/path`。
+    只用于选基址和回灌汇报——真正落到哪里由 git apply 决定，这里不做安全拦截。
+    """
     out: List[str] = []
-    for line in patch.splitlines():
-        if not line.startswith("+++"):
-            continue
-        raw = line[3:].strip().split("\t")[0].strip()
-        if not raw or raw == "/dev/null":
-            continue
-        if raw.startswith(("a/", "b/")):
-            raw = raw[2:]
-        if raw not in out:
-            out.append(raw)
+    minus = ""
+    for line in (patch or "").splitlines():
+        if line.startswith("--- "):
+            minus = _diff_name(line[4:])
+        elif line.startswith("+++ "):
+            name = _diff_name(line[4:]) or minus
+            if name and name not in out:
+                out.append(name)
+            minus = ""
     return out
+
+
+def git_bin() -> str:
+    """0.1.91：git 在不在。
+
+    `git apply` 不要求当前目录是仓库——cwd 就是根。所以「是不是 git 仓库」
+    从来不该决定走哪条路，只有「有没有 git 这个程序」才该决定。
+    """
+    return shutil.which("git") or ""
+
+
+def file_fingerprint(path: str) -> Optional[Dict[str, int]]:
+    """0.1.91：文件的 sha1 / 字节 / 行数，不存在返回 None。分块读，不吃内存。"""
+    if not os.path.isfile(path):
+        return None
+    digest = hashlib.sha1()
+    size = 0
+    newlines = 0
+    tail = b""
+    try:
+        with open(path, "rb") as handle:
+            while True:
+                chunk = handle.read(256 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                size += len(chunk)
+                newlines += chunk.count(b"\n")
+                tail = chunk[-1:]
+    except OSError:
+        return None
+    lines = newlines + (1 if size and tail != b"\n" else 0)
+    return {"sha1": digest.hexdigest(), "bytes": size, "lines": lines}
+
+
+def apply_bases(workspace: str) -> List[str]:
+    """0.1.91：补丁可以打在哪几个根上，按优先级排。
+
+    工作区是默认；代码目录排第二，这样 `--- a/core.py` 能直接改项目本身；
+    家目录垫底。只留真实存在的目录，去重。
+    """
+    out: List[str] = []
+    for cand in (workspace, os.path.dirname(os.path.abspath(__file__)),
+                 os.path.expanduser("~")):
+        if not cand:
+            continue
+        cand = os.path.abspath(cand)
+        if os.path.isdir(cand) and cand not in out:
+            out.append(cand)
+    return out or [os.getcwd()]
+
+
+def pick_apply_root(targets: List[str], bases: List[str]) -> str:
+    """0.1.91：挑一个根，让 diff 里的相对路径落到对的地方。
+
+    每个 target：文件已存在记 2 分，父目录存在记 1 分。取最高分，同分取靠前的
+    （工作区优先，不会因为家目录里有个同名文件就把补丁打到别处）。
+    """
+    if not bases:
+        return os.getcwd()
+    best = bases[0]
+    best_score = -1
+    for base in bases:
+        score = 0
+        for name in targets:
+            full = os.path.join(base, name)
+            if os.path.isfile(full):
+                score += 2
+            elif os.path.isdir(os.path.dirname(full) or base):
+                score += 1
+        if score > best_score:
+            best, best_score = base, score
+    return best
 
 
 def _apply_cmd(argv: List[str], root: str) -> subprocess.CompletedProcess:
@@ -1368,46 +1459,81 @@ def _apply_cmd(argv: List[str], root: str) -> subprocess.CompletedProcess:
 
 def apply_blocks(workspace: str, patches: List[str],
                  limit: int = MAX_APPLY_BYTES) -> str:
-    """0.1.90：按统一 diff 改本机文件，先试后落，失败不动一个字节。
+    """0.1.91：按统一 diff 改本机文件，先试后落，失败不动一个字节。
 
-    优先 `git apply --check` → `git apply`（有 .git 时最稳）；
-    不是仓库就退回 `patch -p1 --batch --forward --dry-run` → 真打。
-    两种都失败就原样回报 stderr 前几行，文件保持原状。
+    只用 `git apply`：不要求是仓库，整份 diff 原子生效，且不做模糊匹配
+    （`patch` 默认允许 2 级 fuzz，上下文对不上也能硬挪到别处「成功」）。
+    机器上真没有 git 才退回 `patch -F0`——零模糊度，同样严格，只是多文件时
+    不保证原子，那种情况下失败会实测出哪些文件已被改动。
+
+    基址由 diff 自己决定：target 在哪个根下真实存在，就用哪个根。
+    回灌只报实测：落盘后重新算 sha1，写「旧 → 新」，不复述补丁里的字。
     """
     parts: List[str] = []
-    root = workspace or os.getcwd()
-    is_git = os.path.isdir(os.path.join(root, ".git"))
+    default_root = workspace or os.getcwd()
+    bases = apply_bases(default_root)
+    has_git = bool(git_bin())
+    tool = "git apply" if has_git else "patch -F0"
     for index, patch in enumerate(patches, 1):
         raw = patch.encode("utf-8")
         if len(raw) > limit:
             parts.append("[%d] 超限（%d 字节 > %d），没有应用" % (index, len(raw), limit))
             continue
         targets = patch_targets(patch)
-        tmp = os.path.join(root, ".relay-apply-%d%s" % (index, RELAY_TMP_SUFFIX))
+        root = pick_apply_root(targets, bases)
+        before = {name: file_fingerprint(os.path.join(root, name)) for name in targets}
+        tmp = os.path.join(default_root, ".relay-apply-%d%s" % (index, RELAY_TMP_SUFFIX))
         try:
             with open(tmp, "wb") as handle:
                 handle.write(raw)
-            if is_git:
-                check = _apply_cmd(["git", "apply", "--check", "--whitespace=nowarn", tmp], root)
+            if has_git:
+                check = _apply_cmd(
+                    ["git", "apply", "--check", "--whitespace=nowarn", tmp], root)
             else:
-                check = _apply_cmd(["patch", "-p1", "--batch", "--forward",
-                                    "--dry-run", "-i", tmp], root)
+                check = _apply_cmd(
+                    ["patch", "-p1", "--batch", "--forward", "-F0",
+                     "--dry-run", "-i", tmp], root)
             if check.returncode != 0:
                 detail = ((check.stderr or "") + (check.stdout or "")).strip()
-                parts.append("[%d] 没有应用（预检失败，文件没动）\n%s" % (
-                    index, detail[:600] or "（无错误输出）"))
+                parts.append("[%d] 没有应用（预检失败，文件没动）\n基址 %s\n%s" % (
+                    index, root, detail[:600] or "（无错误输出）"))
                 continue
-            if is_git:
+            if has_git:
                 done = _apply_cmd(["git", "apply", "--whitespace=nowarn", tmp], root)
             else:
-                done = _apply_cmd(["patch", "-p1", "--batch", "--forward", "-i", tmp], root)
+                done = _apply_cmd(
+                    ["patch", "-p1", "--batch", "--forward", "-F0", "-i", tmp], root)
             if done.returncode != 0:
                 detail = ((done.stderr or "") + (done.stdout or "")).strip()
-                parts.append("[%d] 应用失败（可能已部分落盘，先 git diff 看一眼）\n%s" % (
-                    index, detail[:600] or "（无错误输出）"))
+                touched = [name for name in targets
+                           if file_fingerprint(os.path.join(root, name)) != before.get(name)]
+                if touched:
+                    note = "已被改动（%s）：%s" % (
+                        "patch 不保证原子" if not has_git else "意外", ", ".join(touched))
+                else:
+                    note = "复核过，一个文件都没动"
+                parts.append("[%d] 应用失败\n基址 %s\n%s\n%s" % (
+                    index, root, detail[:600] or "（无错误输出）", note))
                 continue
-            parts.append("[%d] 已应用 %d 个文件：%s\npatch_bytes=%d" % (
-                index, len(targets), ", ".join(targets) or "-", len(raw)))
+            lines = []
+            for name in targets:
+                old = before.get(name)
+                now = file_fingerprint(os.path.join(root, name))
+                if now is None:
+                    lines.append("  已删除 %s（原 %s）" % (
+                        name, (old or {}).get("sha1", "?")[:12]))
+                elif old is None:
+                    lines.append("  新建 %s  %s  (%d B)" % (
+                        name, now["sha1"][:12], now["bytes"]))
+                elif old["sha1"] == now["sha1"]:
+                    lines.append("  未变 %s  %s  ← 与补丁不符，请核对" % (name, now["sha1"][:12]))
+                else:
+                    lines.append("  %s  %s → %s  (%d B, %d 行)" % (
+                        name, old["sha1"][:12], now["sha1"][:12],
+                        now["bytes"], now["lines"]))
+            parts.append("[%d] 已应用 %d 个文件（%s，基址 %s）\n%s\npatch_bytes=%d" % (
+                index, len(targets), tool, root,
+                "\n".join(lines) or "  （补丁里没有可核对的文件头）", len(raw)))
         except Exception as exc:
             parts.append("[%d] 应用异常：%s" % (index, str(exc)[:200]))
         finally:
