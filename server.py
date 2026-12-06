@@ -1120,6 +1120,17 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": False, "error": "模式不合法"}
             config["mode"] = value
             changed = True
+        # 0.1.83：本地 runtime 每步约 57 秒，云端约 12 秒。exec_relay 打开后
+        # 思考走云端、命令回灌给本机执行，这是唯一能压住长任务耗时的组合。
+        if "runtime" in payload:
+            value = str(payload["runtime"] or "local")
+            if value not in ("local", "cloud"):
+                return {"ok": False, "error": "运行时只能是 local 或 cloud"}
+            config["runtime"] = value
+            changed = True
+        if "exec_relay" in payload:
+            config["exec_relay"] = bool(payload["exec_relay"])
+            changed = True
         if "profile" in payload:
             config["profile"] = str(payload["profile"] or "")
             changed = True

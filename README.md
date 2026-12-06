@@ -914,6 +914,41 @@ python3 tests/run_tests.py     # 唯一推荐跑法（临时 XDG 沙箱，不碰
 
 ---
 
+## 0.1.83：本地 runtime 每步约 57 秒 —— 云端思考 · 本机执行
+
+真机实测（同一台手机、同一个账号、同一句话的形状「一次工具调用 + 汇报」）：
+
+| 方式 | 耗时 |
+|---|---|
+| `--mode chat`（云端，无工具） | 6 秒 |
+| `--mode work --runtime cloud` | **12 秒** |
+| `--mode work --runtime local` | **510 秒** |
+
+把那一轮 510 秒按本地 journal 拆开，9 条记录里只有 3 条在真干活：
+
+- `init_agent_workspace` / `write_workspace_board` 2 条；
+- `append_workspace_trajectory_memory` 3 条（每轮追加一次）；
+- 真实工具调用 3 条。
+
+**前 5 次往返用了 270 秒、后 4 次用了 240 秒——速率一样，约 57 秒/往返**，不是「首次绑定慢」。CLI 源码里 `tool_local/chunk_stream` 下行 + `upload_tool_call_result` 上行是纯推送，没有任何可调节拍，300 秒只是 SSE 重连周期。所以这个代价在服务端，桥接层改不了；长任务按 `3N × 57 秒` 线性放大，20 步就接近一小时。
+
+于是 0.1.83 加了一条可选的旁路：**「思考」走云端、「执行」交给本机**。
+
+- 发送时自动带 `--runtime cloud`（12 秒/轮）；
+- 给用户消息追加一段执行协议，要求模型只在 ` ```run ` 代码块里给命令；
+- 回来之后桥接在 workspace 里真的执行，把退出码和输出作为下一条消息回灌同一条会话；
+- 单条消息最多回灌 12 轮（`EXEC_RELAY_LIMIT`），单条命令 120 秒超时，输出截断 4000 字符。
+
+开启方式（默认关闭）：
+
+```bash
+curl -s -X POST http://127.0.0.1:8989/api/config \
+  -H "Authorization: Bearer <bridge_token>" -H 'Content-Type: application/json' \
+  -d '{"exec_relay": true}'
+```
+
+注意三点：端上执行的是**模型给的命令**，等于把工作区交给了模型，只在信任的场景开；云端 agent 看不到你的文件，必须靠回灌，所以「先看一眼再改」这类交互会多一轮；回灌用的是 `user` 角色，会话历史里能看到每一次执行结果。
+
 ## 常见问题
 
 **审批一直不弹 / 一发送就失败**

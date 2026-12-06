@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.82"
+VERSION = "0.1.83"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -81,6 +81,10 @@ DEFAULT_CONFIG = {
     "profile": "termux" if _IS_TERMUX else "",
     "workspace": "",
     "mode": "work",
+    # 0.1.83：跑在哪。local=本机 runtime（每步约 57 秒）；cloud=云端（每步约 12 秒，
+    # 但碰不到本机文件，要靠 exec_relay 把命令回灌给本机执行）。
+    "runtime": "local",
+    "exec_relay": False,
     "permission": "ask_risky",
     "timeout": 600,
     "model": "",
@@ -113,6 +117,20 @@ PERM_TO_CLI = {
     "FullAccess": "FullAccess",
 }
 REASONING_LEVELS = ("low", "medium", "high", "xhigh", "max")
+
+# 0.1.83：本地 runtime 的每次工具往返实测约 57 秒（同一句子走 --runtime cloud 只要 12 秒），
+# 长任务被放大成小时级，且 6 次里只有 3 次在真干活。这条模式把「思考」放云端、
+# 「执行」交给本机：模型只输出 ```run 代码块，桥接在 workspace 里真的跑，再把输出回灌。
+RUN_BLOCK_RE = re.compile(r"```(?:run|bash|sh)[ \t]*\r?\n(.*?)```", re.S)
+EXEC_RELAY_LIMIT = 12       # 一条用户消息最多回灌几轮，防模型自激
+EXEC_RELAY_TIMEOUT = 120    # 单条命令超时（秒）
+EXEC_RELAY_OUTPUT = 4000    # 回灌输出截断（字符）
+EXEC_RELAY_PROTOCOL = (
+    "【本机执行协议】你在云端，无法直接访问用户机器。需要执行命令或读写文件时，"
+    "只输出一个如下代码块，不要解释、不要假装看到输出：\n"
+    "```run\n<命令>\n```\n"
+    "系统会在用户机器上真实执行，并把输出作为下一条消息回给你。"
+)
 
 SESSION_MUTATIONS = ("rename", "pin", "unpin", "archive", "unarchive", "move")
 SESSION_ID_RE = re.compile(r"^[1-9]\d{11,23}$")
@@ -292,6 +310,10 @@ class Runner:
         config = self.config
         if str(config.get("mode") or "work") == "chat":
             return []
+        # 0.1.83：云端 runtime 只认 --runtime，不能再带 --workspace / --permission
+        # （work 模式下它们是本机 runtime 专用的，带了会被 CLI 拒）。
+        if config.get("exec_relay") or str(config.get("runtime") or "local") == "cloud":
+            return ["--runtime", "cloud"]
         return [
             "--runtime", "local",
             "--workspace", config.get("workspace") or os.getcwd(),
@@ -985,6 +1007,30 @@ def is_internal_apply(tool: str, operation: str) -> bool:
     return ".sessions/" in posix
 
 
+def extract_run_blocks(text: str) -> List[str]:
+    """0.1.83：取出回答里的 ```run / ```bash / ```sh 代码块（按出现顺序）。"""
+    return [block.strip("\n") for block in RUN_BLOCK_RE.findall(text or "") if block.strip()]
+
+
+def run_blocks(workspace: str, blocks: List[str], timeout: int = EXEC_RELAY_TIMEOUT,
+               limit: int = EXEC_RELAY_OUTPUT) -> str:
+    """0.1.83：在 workspace 里顺序执行模型给的命令，把结果拼成可回灌的文本。"""
+    parts: List[str] = []
+    for index, command in enumerate(blocks, 1):
+        head = (command.strip().splitlines() or [""])[0][:80]
+        try:
+            proc = subprocess.run(command, shell=True, cwd=workspace or None,
+                                  capture_output=True, text=True, timeout=timeout)
+            body = ((proc.stdout or "") + (proc.stderr or "")).strip()
+            parts.append("[%d] $ %s\nexit=%s\n%s" % (
+                index, head, proc.returncode, body[:limit] or "(无输出)"))
+        except subprocess.TimeoutExpired:
+            parts.append("[%d] $ %s\n超时（%d 秒）" % (index, head, timeout))
+        except Exception as exc:
+            parts.append("[%d] $ %s\n无法执行：%s" % (index, head, str(exc)[:200]))
+    return "\n\n".join(parts)
+
+
 def meaningful_tail(raw: str, limit: int = 6) -> List[str]:
     """0.1.71：从终端尾巴里挑出真正的错误行。
 
@@ -1103,6 +1149,8 @@ class Session:
         # 0.1.74：谁在这一轮里干了什么（send / force / stop / resume / allow）。
         # 真机那次「点了审批还是被取消」，就是没有这层记录，只能靠猜。
         self.actions: List[dict] = []
+        # 0.1.83：一条用户消息已经回灌过几轮（云端思考 · 本机执行）。
+        self.relay_count = 0
         self._load_history()
         threading.Thread(target=self._ticker, daemon=True).start()
         threading.Thread(target=self._trace_ticker, daemon=True).start()
@@ -1150,6 +1198,12 @@ class Session:
             "elapsed": int(time.time() - self.started_at) if self.started_at else 0,
             "approval": self.approval,
             "approvalCount": self.approval_count,
+            # 0.1.83：前端要知道这一轮跑在云端还是本机、以及回灌到第几轮。
+            "runtime": ("cloud" if (self.config.get("exec_relay")
+                                     or str(self.config.get("runtime") or "local") == "cloud")
+                        else "local") if str(self.config.get("mode") or "work") != "chat" else "cloud",
+            "execRelay": bool(self.config.get("exec_relay")),
+            "relayCount": int(getattr(self, "relay_count", 0) or 0),
             # 0.1.74：最近 10 个动作，用来还原「这一轮到底被谁掐掉的」
             "actions": self.actions[-10:],
             "pending": self.pending,
@@ -1494,10 +1548,19 @@ class Session:
         self._notice("上一轮没有收尾（%s），已强制结束并接管这条新消息。" % why)
         return None
 
-    def send(self, text: str, supersede: bool = False, force: bool = False) -> dict:
+    def send(self, text: str, supersede: bool = False, force: bool = False,
+             relay: bool = False) -> dict:
         text = (text or "").strip()
         if not text:
             return {"ok": False, "error": "消息不能为空"}
+        # 0.1.83：relay=True 是本机执行结果的回灌，不算用户新消息，不重置计数。
+        if relay:
+            self.relay_count += 1
+        else:
+            self.relay_count = 0
+        wire = text
+        if self._exec_relay() and not relay:
+            wire = text + "\n\n" + EXEC_RELAY_PROTOCOL
         blocked = self.supersede_if_stuck(supersede, force)
         if blocked is not None:
             self._act("send-rejected" + ("-force" if force else ""))
@@ -1529,10 +1592,10 @@ class Session:
         self.emit(self._status_event())
         try:
             if self.conversation_id:
-                argv = self.runner.build_send(self.conversation_id, text)
+                argv = self.runner.build_send(self.conversation_id, wire)
                 label = "send"
             else:
-                argv = self.runner.build_create(text)
+                argv = self.runner.build_create(wire)
                 label = "create"
         except RuntimeError as exc:
             # 命令拼不出来（例如 bin 指向解释器却漏了 binArgs）：干净地回到空闲，
@@ -1825,6 +1888,30 @@ class Session:
         self._notice(f"自动批准 · {tool} · {head}")
         self.emit(self._status_event())
 
+    def _exec_relay(self) -> bool:
+        """0.1.83：是否启用「云端思考 · 本机执行」。"""
+        return bool(self.config.get("exec_relay"))
+
+    def _relay_after(self, text: str) -> None:
+        """0.1.83：回答里带了 ```run 代码块，就在本机执行并回灌结果。"""
+        blocks = extract_run_blocks(text)
+        if not blocks:
+            return
+        if self.relay_count >= EXEC_RELAY_LIMIT:
+            self._notice("本机执行已到 %d 轮上限，停下让人看一眼（防模型自激）" % EXEC_RELAY_LIMIT)
+            return
+        self._add_message("system", "云端思考 · 本机执行：%d 条命令" % len(blocks))
+        self._save_history()
+        threading.Thread(target=self._relay_worker, args=(blocks,), daemon=True).start()
+
+    def _relay_worker(self, blocks: List[str]) -> None:
+        time.sleep(0.5)
+        workspace = str(self.config.get("workspace") or os.getcwd())
+        output = run_blocks(workspace, blocks)
+        sent = self.send("本机执行结果（工作目录 %s）：\n%s" % (workspace, output), relay=True)
+        if not sent.get("ok"):
+            self._notice("回灌失败：%s" % (sent.get("error") or "未知原因"))
+
     def _finish(self, turn: Turn) -> None:
         self.started_at = 0.0
         self.approval = None
@@ -1874,6 +1961,9 @@ class Session:
             self.stalled = False
             self.pending = None
             self._add_message("assistant", text)
+            # 0.1.83：模型给了可执行块，就交给本机跑，再把输出回灌同一条会话。
+            if self._exec_relay():
+                self._relay_after(text)
         elif status == "cancelled":
             # 0.1.72/0.1.75：CLI 明确回 status=cancelled，就别再当成「还在跑」。
             # 0.1.75：不再要求「没有 error 字段」——回执可能同时带 error=timeout，
