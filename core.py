@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.74"
+VERSION = "0.1.75"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -1120,7 +1120,7 @@ class Session:
             # 0.1.73：最后一次有输出的时间差。超过 60 秒还挂着 running/approval，
             # 页面就标「静默 N 秒」，人一眼能分清「还在想」和「已经死了」。
             "lastOutput": self.logs[-1] if self.logs else "",
-            "idleFor": int(time.time() - (self.last_output_at or self.started_at or time.time()))
+            "idleFor": int(time.time() - (getattr(self, "last_output_at", 0) or self.started_at or time.time()))
             if self.status in ("running", "approval") else 0,
             "messages": self.messages,
             "version": VERSION,
@@ -1137,7 +1137,8 @@ class Session:
                 "timeout": int(self.config.get("timeout") or 600),
                 # 0.1.72：真正传给 CLI 的值（审批模式下有保底），和配置值分开显示，
                 # 免得 diag 上写 150、实际跑 900，排查时对不上。
-                "timeoutEffective": self.runner.cli_timeout(),
+                "timeoutEffective": (self.runner.cli_timeout() if hasattr(self.runner, "cli_timeout")
+                                  else int(self.config.get("timeout") or 600)),
                 "autoApproveInternal": bool(self.config.get("auto_approve_internal")),
                 "skills": self.config.get("skills", True),
                 "enterprise": bool(self.config.get("enterprise")),
@@ -1292,6 +1293,10 @@ class Session:
             "lastError": getattr(self, "last_error", None),
             "modelsLast": getattr(self, "models_last", None),
             "approval": self.approval,
+            # 0.1.75：之前这几个字段只进了 snapshot()，而页面轮询走的是 bridge_state，
+            # 结果「第 N 次审批」「静默 Ns」「动作留痕」在真机浮条上根本显示不出来。
+            "approvalCount": getattr(self, "approval_count", 0),
+            "actions": (getattr(self, "actions", None) or [])[-10:],
             "pending": self.pending,
             "canAnswer": bool(self.pending),
             "autoAllowTurn": bool(self.turn_allow_all),
@@ -1307,9 +1312,16 @@ class Session:
             "model": self.config.get("model"),
             "profile": self.config.get("profile"),
             "timeout": int(self.config.get("timeout") or 600),
+            "timeoutEffective": (self.runner.cli_timeout() if hasattr(self.runner, "cli_timeout")
+                                  else int(self.config.get("timeout") or 600)),
+            "autoApproveInternal": bool(self.config.get("auto_approve_internal")),
             "version": VERSION,
             "messageCount": len(self.messages),
             "logs": self.logs[-40:],
+            "logTs": [int(t) for t in (getattr(self, "log_ts", None) or [])[-40:]],
+            "lastOutput": self.logs[-1] if self.logs else "",
+            "idleFor": int(time.time() - (getattr(self, "last_output_at", 0) or self.started_at or time.time()))
+            if self.status in ("running", "approval") else 0,
             # 0.1.18：官方页面里的输入框要把 CLI 全量选项铺出来，所以这里补齐运行时字段
             "reasoning": self.config.get("reasoning") or "",
             "permissionLabel": PERM_LABELS.get(self.config.get("permission"), ""),
@@ -1596,6 +1608,8 @@ class Session:
         self.phase = "空闲"
         self.approval = None
         self.logs = []
+        self.log_ts = []
+        self.last_output_at = 0.0
         self.log_seq = 0
         self.config["last_conversation"] = conversation_id
         save_config(self.config)
@@ -1621,6 +1635,8 @@ class Session:
         self.approval = None
         self.messages = []
         self.logs = []
+        self.log_ts = []
+        self.last_output_at = 0.0
         self.log_seq = 0
         self.emit({"type": "snapshot", "data": self.snapshot()})
         return {"ok": True}
@@ -1750,8 +1766,10 @@ class Session:
             self.stalled = False
             self.pending = None
             self._add_message("assistant", text)
-        elif status == "cancelled" and not turn.error:
-            # 0.1.72：CLI 明确回 status=cancelled，就别再当成「还在跑」。
+        elif status == "cancelled":
+            # 0.1.72/0.1.75：CLI 明确回 status=cancelled，就别再当成「还在跑」。
+            # 0.1.75：不再要求「没有 error 字段」——回执可能同时带 error=timeout，
+            # 之前会掉进超时分支去自动续等，续等又拿一次 cancelled，来回空转。
             # 真机上这一条被渲染成了「退出码 1（没有输出）」，用户只看到卡住。
             self.status = "error"
             self.phase = "已取消"
@@ -1759,11 +1777,13 @@ class Session:
             self.cancelled_run = self.run_id
             message = (
                 "这一轮被 CLI 取消了（status=cancelled）。\n"
-                "最常见的原因：CLI 的 --timeout 到点自己中止，而你看审批的时间也算在这口钟里。"
-                "现在非 FullAccess 模式已保底 %d 秒，重启后生效。\n"
+                "可能原因：CLI 超时自己中止（现在非 FullAccess 模式已保底 %d 秒），"
+                "或期间有人点了「停止 / 强制接管」。浮条里可看 actions 留痕。\n"
                 "直接点「重发」再来一次即可，不用续等——续等也是 cancelled。"
                 % APPROVAL_TIMEOUT_FLOOR
             )
+            if turn.error and str(turn.error).lower() not in ("cancelled", "status=cancelled"):
+                message += "\n回执里的原因：" + str(turn.error)[:160]
             self.last_error = {
                 "text": message,
                 "exit": getattr(turn, "exit_code", None),
@@ -1772,6 +1792,7 @@ class Session:
                 "cid": self.conversation_id,
                 "runId": self.run_id,
             }
+            self._act("run-cancelled")
             self._add_message("error", message)
         elif turn.error:
             message = turn.error
@@ -2018,7 +2039,24 @@ class Session:
             time.sleep(AUTO_RESUME_DELAY)
             result = self.resume(auto=True)
             if not result.get("ok"):
-                self._notice(f"自动接管没起来：{result.get('error') or '未知原因'}")
+                if result.get("cancelled"):
+                    self.cancelled_run = self.run_id
+                    self.status = "error"
+                    self.phase = "已取消"
+                    self.stalled = False
+                    self.last_error = {
+                        "text": "这一轮已被 CLI 取消（cancelled），续等不会恢复，直接重发。",
+                        "exit": None,
+                        "tail": [],
+                        "at": int(time.time()),
+                        "cid": self.conversation_id,
+                        "runId": self.run_id,
+                    }
+                    self._act("run-cancelled")
+                    self._add_message("error", self.last_error["text"])
+                    self.emit(self._status_event())
+                else:
+                    self._notice(f"自动接管没起来：{result.get('error') or '未知原因'}")
 
         threading.Thread(target=worker, daemon=True).start()
 

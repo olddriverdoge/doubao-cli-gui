@@ -217,9 +217,9 @@ def _inst_alive(inst: str) -> bool:
     return bool(info and (time.time() - info.get("at", 0)) <= INST_TTL)
 
 
-def _audit_send(status: str, reason: str, payload: dict) -> None:
+def _audit_send(status: str, reason: str, payload: dict, extra: dict = None) -> None:
     text = str((payload or {}).get("text") or "")
-    SEND_AUDIT.append({
+    row = {
         "at": time.strftime("%H:%M:%S"),
         "status": status,
         "reason": reason,
@@ -227,7 +227,10 @@ def _audit_send(status: str, reason: str, payload: dict) -> None:
         "cid": str((payload or {}).get("conversationId") or "")[-20:],
         "len": len(text),
         "head": text[:24],
-    })
+    }
+    if extra:
+        row.update(extra)
+    SEND_AUDIT.append(row)
 
 
 def _web_note_seen(headers) -> None:
@@ -524,8 +527,13 @@ class Handler(BaseHTTPRequestHandler):
                 session.config["mode"] = mode_saved
                 core.save_config(session.config)
         if not result.get("ok"):
+            # 0.1.75：busy 拒发也要留痕，否则「第二条消息到底有没有被拦」
+            # 只能靠猜——真机那次 cancelled 就是缺这一行说不清。
+            _audit_send("rejected", ("busy" if result.get("busy") else "send-failed"),
+                        payload, {"run": str(getattr(session, "run_id", "") or "")[-8:]})
             return result
-        _audit_send("accepted", "userscript", payload)
+        _audit_send("accepted", "userscript", payload,
+                    {"run": str(getattr(session, "run_id", "") or "")[-8:]})
         snap = session.bridge_state()
         return {
             "ok": True,
@@ -808,7 +816,7 @@ class Handler(BaseHTTPRequestHandler):
             data = self.session.bridge_state()
             data["seen"] = _web_seen_snapshot()
             data["siblings"] = _siblings_now()
-            data["sendAudit"] = _web_audit_snapshot(3)
+            data["sendAudit"] = _web_audit_snapshot(12)
             self._json({"ok": True, "data": data})
             return
         if path == "/api/web/audit":

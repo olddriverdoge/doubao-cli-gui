@@ -186,6 +186,24 @@ Tampermonkey → 该脚本 →「检查更新」即可升到当前服务版本�
 
 看到这句就说明：页面行为对应的不是这份代码。
 
+## bridge_state 漏字段：页面根本看不到诊断信息（0.1.75）
+
+复查发现 0.1.73/0.1.74 把 `idleFor` / `logTs` / `approvalCount` / `actions`
+只放进了 `snapshot()`，而**页面轮询走的接口用的是 `bridge_state()`**——
+真机上浮条拿不到这些字段，「静默 Ns」「第 N 次审批」「动作留痕」全是摆设。
+
+0.1.75：
+
+- `bridge_state()` 补齐：`approvalCount`、`actions`、`logTs`、`lastOutput`、
+  `idleFor`、`timeoutEffective`、`autoApproveInternal`；
+- 回执 `status=cancelled` 的优先级提到 `error` 字段之前——回执同时带
+  `error=timeout` 时不再掉进「超时自动续等」，续等一次又拿一次 cancelled 的空转；
+- `_schedule_auto_resume` 的续等拿到 cancelled 时直接收口成「已取消」，不停在
+  「断线需接管」装还在跑；
+- 被 busy 拒发的第二条消息也进 `sendAudit`（带 run 尾号），`state` 里的审计
+  从 3 条扩到 12 条，方便还原「这一轮到底被谁取消」；
+- `switch` / 新会话同步清 `log_ts`，日志时间戳不会再串会话。
+
 ## 一轮连问 12 次审批，然后整轮被取消（0.1.74）
 
 真机 0.1.72 那一轮：`state.logs` 里连着 12 条
