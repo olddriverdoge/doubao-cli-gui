@@ -299,6 +299,22 @@ diag() {
   echo "进程      ${PIDS:-无}  $([ -n "$PIDS" ] && echo "(共 $(echo "$PIDS" | wc -w) 个)")"
   version
   echo
+  echo "== CLI =="
+  BIN="$(python3 -c "import core;print(core.load_config().get('bin') or 'doubao')" 2>/dev/null || echo doubao)"
+  if command -v "$BIN" >/dev/null 2>&1; then
+    echo "路径      $(command -v "$BIN")"
+    echo "版本      $("$BIN" --version 2>/dev/null | head -n 1)"
+    # 0.1.66：顺手回答「CLI 有没有原生服务/能不能被 App 选中」这个反复被问的问题
+    if "$BIN" --help 2>/dev/null | grep -q -- "--service-start"; then
+      echo "原生服务  有（--service-start / --service-status）"
+    else
+      echo "原生服务  无（只有单次命令，需要本机常驻进程代收）"
+    fi
+    echo "更新检查  $(timeout 8 "$BIN" headless update check --json 2>/dev/null | head -c 200 || echo 跳过)"
+  else
+    echo "路径      $BIN （找不到，检查 cfg 的 bin）"
+  fi
+  echo
   echo "== 配置 =="
   cfg 2>/dev/null | sed -n '1,12p'
   echo

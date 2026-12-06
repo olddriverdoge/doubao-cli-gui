@@ -186,6 +186,38 @@ Tampermonkey → 该脚本 →「检查更新」即可升到当前服务版本�
 
 看到这句就说明：页面行为对应的不是这份代码。
 
+## 路线确认：为什么必须有个「本机常驻进程」（0.1.66）
+
+结论先说：`doubao-cli@0.23.x`（第三方，Fullstop000）是 **headless 客户端**，
+`doubao headless capabilities --json` 里没有 service / daemon / register 任何一项，
+每条命令都是一次性进程，跑完就退。它不能被豆包 App 当成「执行环境」选中——
+App 的本地环境选择只认官方 CLI 那套 `--service-start` 注册。
+
+官方 `@bytedance/doubao-cli@2.39.x` 确实有 `--service-start/--service-status/--service-stop`
+（README 里叫「远程任务承接」），但它的产物只有 `linux-x64 / darwin-arm64 / win32-x64`，
+**没有 Android arm64**，Termux 里装不上。所以「让 App 直接选手机环境」这条路，
+卡在平台支持上，不是本项目能补的。
+
+由此可选的形态只有三种：
+
+| 形态 | 谁负责收消息 | 官方页面角色 | 代价 |
+| --- | --- | --- | --- |
+| A. 注入官方网页（当前） | 8989 桥 + 页面脚本 | 视觉 + 发送入口 | 一切都要挤过 DOM，模型清单/刷新/审批都脆 |
+| B. 自建前端（8989 页面/PWA） | 8989 桥 | 只读展示，可不开 | 不像官方界面，但零 DOM 依赖 |
+| C. 外部触发（分享面板/快捷方式/机器人） | 8989 桥 | 只读展示 | 发送不依赖页面状态，最稳 |
+
+`doubao-gui diag` 从 0.1.66 起会直接告诉你 CLI 属于哪一类：
+
+```
+== CLI ==
+路径      /data/data/com.termux/files/usr/bin/doubao
+版本      doubao 0.23.4
+原生服务  无（只有单次命令，需要本机常驻进程代收）
+更新检查  {"current":"0.23.4","latest":"0.23.4"}
+```
+
+`原生服务 有` 才意味着 App 有可能直接选中这台机器；`无` 就必须保留 8989 常驻桥。
+
 ## `doubao-gui status` 显示两个 PID（0.1.65）
 
 `setsid python3 server.py --port 8989` 起服务时，父进程会 fork 一次才 exec，
