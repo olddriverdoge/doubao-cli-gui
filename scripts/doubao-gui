@@ -69,7 +69,15 @@ start() {
   echo $! >"$PID_FILE"
   for _ in $(seq 1 48); do
     if [ "$(alive)" = "1" ]; then
-      REAL_PIDS="$(server_pids)"
+      REAL_PIDS=""
+      # 0.1.65：等端口真正被占据后再记 PID，且只记「占端口的那个」。
+      # 以前直接记 /proc 扫到的全部匹配，setsid 的 fork 瞬间会记进两个，留下幽灵。
+      for _ in $(seq 1 12); do
+        REAL_PIDS="$(listener_pids)"
+        [ -n "$REAL_PIDS" ] && break
+        sleep 0.15
+      done
+      [ -n "$REAL_PIDS" ] || REAL_PIDS="$(server_pids)"
       if [ -n "$REAL_PIDS" ]; then
         echo "$REAL_PIDS" | tr ' ' '\n' >"$PID_FILE"
       fi
@@ -100,9 +108,71 @@ for entry in os.listdir("/proc"):
             cmd = handle.read().decode("utf-8", "replace")
     except Exception:
         continue
-    if "server.py" in cmd and "--port" in cmd and port in cmd:
-        hits.append(entry)
+    # 0.1.65：只认「真的把 server.py 当参数交给解释器」的进程：
+    # ① 排除 `sh -c "python3 server.py --port 8989"` 这类外壳（整条是 argv[2] 的字符串）；
+    # ② 排除僵尸（cmdline 残留、实际已退出），否则 status/stop 会看到幽灵 PID。
+    argv = [part for part in cmd.split("\0") if part]
+    if not any(os.path.basename(part) == "server.py" for part in argv) or "--port" not in argv:
+        continue
+    try:
+        with open("/proc/%s/stat" % entry, "r") as handle:
+            state = handle.read().rsplit(")", 1)[1].split()[0]
+    except Exception:
+        continue
+    if state == "Z":
+        continue
+    if port not in argv:
+        continue
+    hits.append(entry)
 print(" ".join(sorted(hits, key=int)))
+PY
+}
+
+listener_pids() {
+  # 0.1.65：谁真正占着端口，问内核而不是猜 cmdline。
+  # 起因：`setsid` 起服务时父进程会 fork 一次，父子两个 PID 的 cmdline 完全一样，
+  # 按 cmdline 扫就会记下两个「服务 PID」，status 看着像起了两份、stop 也容易打到幽灵。
+  python3 - "$PORT" <<'PY' 2>/dev/null || true
+import os
+import sys
+
+port = int(sys.argv[1])
+hexport = "%04X" % port
+inodes = set()
+for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+    try:
+        with open(name, "r") as handle:
+            lines = handle.readlines()[1:]
+    except Exception:
+        continue
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 10 or parts[3] != "0A":  # 0A = LISTEN
+            continue
+        if not parts[1].split(":")[-1].upper() == hexport:
+            continue
+        inodes.add("socket:[%s]" % parts[9])
+if not inodes:
+    print("")
+    raise SystemExit(0)
+hits = []
+for entry in os.listdir("/proc"):
+    if not entry.isdigit():
+        continue
+    fddir = "/proc/%s/fd" % entry
+    try:
+        names = os.listdir(fddir)
+    except Exception:
+        continue
+    for fd in names:
+        try:
+            target = os.readlink(os.path.join(fddir, fd))
+        except Exception:
+            continue
+        if target in inodes:
+            hits.append(entry)
+            break
+print(" ".join(sorted(set(hits), key=int)))
 PY
 }
 
@@ -165,8 +235,18 @@ serve() {
 
 status() {
   if [ "$(alive)" = "1" ]; then
+    # 0.1.65：PID 以 /proc 实测为准。以前直接 cat gui.pid，文件里可能留着一堆
+    # 历史 PID（旧版连 `sh -c "server.py ..."` 外壳也算了进去），看上去像起了两个服务。
+    LIVE="$(listener_pids)"
+    [ -n "$LIVE" ] || LIVE="$(server_pids)"
     echo "运行中 · $URL"
-    [ -f "$PID_FILE" ] && echo "PID $(cat "$PID_FILE")"
+    if [ -n "$LIVE" ]; then
+      echo "PID $LIVE  (共 $(echo "$LIVE" | wc -w) 个)"
+    elif [ -f "$PID_FILE" ]; then
+      echo "PID $(cat "$PID_FILE" | tr '\n' ' ')  (来自 pid 文件，/proc 没扫到，可能没权限)"
+    fi
+    STALE="$(cat "$PID_FILE" 2>/dev/null | tr '\n' ' ')"
+    [ -n "$STALE" ] && [ "$(echo $STALE)" != "$LIVE" ] && echo "提示   gui.pid 里是 [$STALE]，与实测不一致，下次 start/stop 会刷新"
     echo "日志 $LOG_FILE"
   else
     echo "未运行 · 端口 $PORT"
@@ -183,15 +263,20 @@ import core
 
 rows = []
 config = core.load_config()
-rows.append(("config 文件", core.CONFIG_PATH))
-rows.append(("是否存在", "是" if os.path.isfile(core.CONFIG_PATH) else "否（还没起过服务）"))
+rows.append(("config 文件", core.config_path()))
+rows.append(("是否存在", "是" if os.path.isfile(core.config_path()) else "否（还没起过服务）"))
 rows.append(("git 跟踪", "否（在 ~/.config 下，不进仓库）"))
 token = str(config.get("bridge_token") or "")
 rows.append(("bridge_token", (token[:4] + "…" + str(len(token)) + " 位") if token else "（空）"))
 for key in ("profile", "mode", "model", "permission", "reasoning", "timeout", "bin"):
     value = config.get(key)
     rows.append((key, value if value not in (None, "") else "-"))
-rows.append(("workspace", os.path.basename(str(config.get("workspace") or "").rstrip("/")) or "-"))
+space = str(config.get("workspace") or "")
+if space and not os.path.isabs(space):
+    # 0.1.65：相对路径会被 CLI 按它自己的 cwd 解析，容易指到别处/项目根，明说。
+    rows.append(("workspace", "%s  ← 相对路径，CLI 按自身 cwd 解析，建议改绝对路径" % space))
+else:
+    rows.append(("workspace", space or "-"))
 for name, value in rows:
     print("%-16s %s" % (name, value))
 PY
@@ -208,7 +293,10 @@ diag() {
   echo "== 环境 =="
   echo "配置目录  $CONF_DIR"
   echo "配置文件  $([ -f "$CONF_DIR/config.json" ] && echo 有 || echo 无)  端口 $PORT  $( [ "$(alive)" = "1" ] && echo 在听 || echo 没在听 )"
-  echo "进程      $(server_pids)"
+  LISTEN="$(listener_pids)"
+  PIDS="$(server_pids)"
+  echo "占端口    ${LISTEN:-无}"
+  echo "进程      ${PIDS:-无}  $([ -n "$PIDS" ] && echo "(共 $(echo "$PIDS" | wc -w) 个)")"
   version
   echo
   echo "== 配置 =="

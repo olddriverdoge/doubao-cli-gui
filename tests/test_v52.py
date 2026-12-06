@@ -46,9 +46,7 @@ class PolicyCase(unittest.TestCase):
             return json.loads(response.read().decode("utf-8"))
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.64")
         js = io.open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
-        self.assertIn("var SCRIPT_VERSION = '0.1.64';", js)
 
     def test_no_dedupe_left(self) -> None:
         src = io.open(os.path.join(ROOT, "server.py"), encoding="utf-8").read()

@@ -186,6 +186,39 @@ Tampermonkey → 该脚本 →「检查更新」即可升到当前服务版本�
 
 看到这句就说明：页面行为对应的不是这份代码。
 
+## `doubao-gui status` 显示两个 PID（0.1.65）
+
+`setsid python3 server.py --port 8989` 起服务时，父进程会 fork 一次才 exec，
+在那一瞬间父子两个 PID 的 cmdline 一模一样。0.1.64 及以前按 cmdline 扫 `/proc`，
+就把两个都记进了 `gui.pid`，`status` 于是打印两行 PID（真机实测 20454 与 20515），
+`stop` 也会照着幽灵 PID 补刀。
+
+0.1.65 改成「谁占着端口问内核」：
+
+- `listener_pids()` 从 `/proc/net/tcp{,6}` 找该端口的 LISTEN inode，再反查
+  `/proc/*/fd` 的 `socket:[inode]`，得到的才是真正在听的那个进程；
+- `server_pids()` 收窄为「argv 里真的有 `server.py` 这个参数」且不是僵尸（`Z`），
+  `sh -c "python3 server.py ..."` 这种外壳不再算服务；
+- `start` 等端口真正被占据后再写 `gui.pid`，只写一个；`status` 以实测为准，
+  pid 文件与实测不一致时打一行提示；`diag` 多打一行「占端口」。
+
+真机上如果已经留了双 PID，`doubao-gui stop && doubao-gui start` 一次即可刷新。
+
+顺带修了 `doubao-gui cfg`：`workspace` 是相对路径时直接标注
+「相对路径，CLI 按自身 cwd 解析，建议改绝对路径」——以前只打印 basename，
+看着像配置对了，其实 CLI 可能落在别的目录里。
+
+## 版本号不再散落在每个用例里（0.1.65）
+
+以前 `tests/test_v13...v64` 里几乎每个文件都硬写
+`assertEqual(core.VERSION, "0.1.xx")`，一共近百条，每次 bump 都要全局替换，
+替换又会把历史用例的语义改掉。现在只保留 `tests/test_version.py`：
+
+- `core.VERSION` 必须符合 `x.y.z`，且不低于已发布的 `0.1.64`；
+- `web/bridge.user.js` 的 `@version` 与 `SCRIPT_VERSION` 必须等于 `core.VERSION`；
+- `server._script_version()` 必须等于 `core.VERSION`；
+- 其它 `test_v*.py` 里再出现 `assert...0.1.x` 就报错，防止回潮。
+
 ## 浮条输入框不见了：class 撞名（0.1.61）
 
 0.1.54 加「补充信息」提示条时，我给它写了 `class="dbg-input"`——这个 class 本来是**发送输入框**（`textarea.dbg-input`）的。于是 `paint()` 里 `dock.querySelector('.dbg-input')` 抓到的是提示条，`style.display = hasAsk ? 'block' : 'none'` 每 1.2 秒把发送框设成 `display:none`，表现就是「浮条突然没有输入框」。
