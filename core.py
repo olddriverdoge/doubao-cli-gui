@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.70"
+VERSION = "0.1.71"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -199,6 +199,7 @@ class Turn:
     run_id: str = ""
     started_at: float = 0.0
     phase: str = "提交中"
+    tail: List[str] = field(default_factory=list)
     raw_err: str = ""
     stdout_buf: str = ""
     merged_buf: str = ""
@@ -559,13 +560,15 @@ class Runner:
             turn.error = str(payload["error"])
             # 0.1.47：CLI 的 error 字段常常只有一句 "unknown model"，
             # 真正有用的（可用模型清单、登录失效细节）在 stderr 那一行，一起带上。
-            tail = [line.strip() for line in (turn.raw_err or "").strip().splitlines() if line.strip()]
+            tail = meaningful_tail(turn.raw_err)
             extra = tail[-1] if tail else ""
             if extra and extra != turn.error and extra.lower().startswith("doubao"):
                 turn.error = (turn.error + " · " + extra)[:300]
+        turn.tail = meaningful_tail(turn.raw_err)
         if turn.exit_code not in (0, None) and not turn.error:
-            tail = turn.raw_err.strip().splitlines()
-            turn.error = tail[-1][:200] if tail else f"命令退出码 {turn.exit_code}"
+            line = turn.tail[-1] if turn.tail else ""
+            turn.error = ("退出码 %s · %s" % (turn.exit_code, line))[:300] if line \
+                else "命令退出码 %s（没有输出）" % turn.exit_code
         self.on_event("turn_end", turn)
 
     @staticmethod
@@ -894,6 +897,27 @@ AUTO_RESUME_LIMIT = 3
 # 0.1.26：running 超过这么久没有新输出，就允许网页的新消息强制接管
 SUPERSEDE_IDLE = 90.0
 AUTO_RESUME_DELAY = 2.0
+
+
+ECHO_LINES = {"y", "n", "yes", "no", "是", "否"}
+
+
+def meaningful_tail(raw: str, limit: int = 6) -> List[str]:
+    """0.1.71：从终端尾巴里挑出真正的错误行。
+
+    审批时桥接会往 PTY 里写 `y`，终端把它回显到同一条流里；进程非零退出后
+    旧逻辑直接取最后一行，于是 lastError 变成 `{'text': 'y'}`——完全没法定位。
+    这里先丢掉纯回显行，再优先挑带 doubao:/error/失败 的行。
+    """
+    lines = [line.strip() for line in strip_ansi(raw or "").splitlines() if line.strip()]
+    cleaned = [line for line in lines if line.lower() not in ECHO_LINES]
+    if not cleaned:
+        return []
+    head = [line for line in cleaned
+            if line.lower().startswith("doubao") or "error" in line.lower()
+            or "失败" in line or "unknown model" in line.lower()]
+    picked = (head or cleaned)[-limit:]
+    return [line[:300] for line in picked]
 
 
 def pending_view(pending) -> Optional[dict]:
@@ -1642,6 +1666,8 @@ class Session:
                 self.stalled = False
                 self.last_error = {
                     "text": message,
+                    "exit": getattr(turn, "exit_code", None),
+                    "tail": list(getattr(turn, "tail", []) or [])[-6:],
                     "at": int(time.time()),
                     "cid": self.conversation_id,
                     "runId": self.run_id,
