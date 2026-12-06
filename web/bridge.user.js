@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.83
+// @version      0.1.84
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.83';
+  var SCRIPT_VERSION = '0.1.84';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -1970,6 +1970,19 @@
     if (fresh) { try { if (navigator.vibrate) navigator.vibrate(40); } catch (e) {} }
   }
 
+  // 0.1.84：状态一旦落到收尾态，前端自己的残留也要跟着撤。
+  // 服务重启那一瞬间，页脚会永远停在「执行中」、按钮永远是「离开中·上次失败」。
+  function settleLocalResidue(d) {
+    if (!d) return;
+    var settled = d.status === 'idle' || d.status === 'done' || d.status === 'error';
+    if (!settled) return;
+    takeoverPending = false;
+    if (!d.approval) S.shownApproval = '';
+    // 「上次失败」的染色只在这条真的还没被处理时才留（5 分钟窗口），
+    // 一旦本会话收尾，就不该再挂着一个更早的失败标记。
+    S.lastFallback = 0;
+  }
+
   function paint() {
     if (!dock) return;
     // 0.1.61：这里以前误把 .dbg-input（发送框）当成补充信息条去设 display，
@@ -2048,6 +2061,8 @@
         meta.textContent = parts.join(' · ');
       }
     }
+
+    settleLocalResidue(S.data);
 
     var modeBtn = dock.querySelector('[data-act="mode"]');
     if (modeBtn) {

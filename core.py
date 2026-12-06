@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.83"
+VERSION = "0.1.84"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -1897,6 +1897,11 @@ class Session:
         blocks = extract_run_blocks(text)
         if not blocks:
             return
+        # 0.1.84：拿不到会话号就不回灌。以前会带着空 cid 发出去，CLI 顺手新开一个
+        # 会话，执行结果落到别处，人看到的是「新会话待回填」。
+        if not self.conversation_id:
+            self._notice("这一轮没有会话号，执行结果没有回灌（避免新开会话）")
+            return
         if self.relay_count >= EXEC_RELAY_LIMIT:
             self._notice("本机执行已到 %d 轮上限，停下让人看一眼（防模型自激）" % EXEC_RELAY_LIMIT)
             return
@@ -2077,6 +2082,9 @@ class Session:
             self.stalled = False
             self.pending = None
             self._add_message("system", f"本轮结束 · {turn.phase}")
+        # 0.1.84：这一轮已经收尾，审批一定失效了。以前只清 pending 不清 approval，
+        # 服务恰好断一下，前端就会挂着一张永远点不动的审批卡。
+        self.approval = None
         self._save_history()
         self.emit(self._status_event())
 
