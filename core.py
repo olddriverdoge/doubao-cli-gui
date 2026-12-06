@@ -34,7 +34,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.88"
+VERSION = "0.1.89"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -1061,12 +1061,18 @@ def extract_run_blocks(text: str) -> List[str]:
 
 
 def extract_read_paths(text: str, workspace: str = "",
-                       limit: int = MAX_READ_FILES) -> List[str]:
-    """0.1.85：取出回答里的 ```read 代码块，解析成真实存在的绝对路径。
+                       limit: int = MAX_READ_FILES,
+                       require_exists: bool = True) -> List[str]:
+    """0.1.85：取出回答里的 ```read 代码块，解析成绝对路径。
 
     宽松解析：一行一个路径，允许带引号/反引号；相对路径按 workspace 解析。
     不存在、是目录、超过 100 MiB 的一律丢掉（宁可少传，也不要让整轮因为一个
     写错的路径直接失败）。去重后最多 limit 个。
+
+    0.1.89：require_exists=False 时只收候选、不查存在。真机验出过：同一轮
+    里 `run` 刚生成的产物，解析阶段还不存在，会被这里提前滤掉，附件整段跳过
+    ——「写 → 取 → 执行 → 读」的顺序就名存实亡了。候选交给 _relay_worker
+    在执行之后再确认。
     """
     out: List[str] = []
     seen = set()
@@ -1083,17 +1089,40 @@ def extract_read_paths(text: str, workspace: str = "",
             path = os.path.normpath(os.path.expanduser(path))
             if path in seen:
                 continue
-            if not os.path.isfile(path):
-                continue
-            try:
-                if os.path.getsize(path) > MAX_READ_BYTES:
+            if require_exists:
+                if not os.path.isfile(path):
                     continue
-            except OSError:
-                continue
+                try:
+                    if os.path.getsize(path) > MAX_READ_BYTES:
+                        continue
+                except OSError:
+                    continue
             seen.add(path)
             out.append(path)
             if len(out) >= limit:
                 return out
+    return out
+
+
+def filter_readable(paths: List[str], limit: int = MAX_READ_FILES,
+                    max_bytes: int = MAX_READ_BYTES) -> List[str]:
+    """0.1.89：执行完之后再确认附件候选还在不在、能不能传。
+
+    存在的留下，不存在的（没生成 / 写错路径 / 是目录）丢掉，超过 100 MiB 的丢掉。
+    返回顺序与入参一致，最多 limit 个。
+    """
+    out: List[str] = []
+    for path in paths or []:
+        try:
+            if not os.path.isfile(path):
+                continue
+            if os.path.getsize(path) > max_bytes:
+                continue
+        except OSError:
+            continue
+        out.append(path)
+        if len(out) >= limit:
+            break
     return out
 
 
@@ -2212,7 +2241,7 @@ class Session:
                     self._notice("清掉 %d 个上次残留的中间文件" % pruned)
             except Exception:
                 pass
-        reads = extract_read_paths(text, workspace)
+        reads = extract_read_paths(text, workspace, require_exists=False)
         writes = extract_write_blocks(text, workspace)
         fetches = extract_fetch_items(text, workspace)
         if not blocks and not reads and not writes and not fetches:
@@ -2261,21 +2290,31 @@ class Session:
             parts.append("本机执行结果（工作目录 %s）：\n%s" % (
                 workspace, run_blocks(workspace, blocks)))
         if reads:
-            # 0.1.85：附件只作用于这一条回灌消息；send() 里跑起来之后会清掉。
-            self.config["attach"] = list(reads)
-            total = 0
-            for path in reads:
+            # 0.1.89：候选是在执行前收的，这里执行完再确认——同轮 run 刚生成的产物
+            # 才算「存在」。不然 `read` 指向本轮产物时会被静默丢掉，附件整段消失。
+            ready = filter_readable(reads)
+            missing = [path for path in reads if path not in ready]
+            if ready:
+                # 0.1.85：附件只作用于这一条回灌消息；send() 里跑起来之后会清掉。
+                self.config["attach"] = list(ready)
+                total = 0
+                for path in ready:
+                    try:
+                        total += os.path.getsize(path)
+                    except OSError:
+                        pass
+                parts.append(
+                    "已附上 %d 个文件（共 %s）：%s\n正文就在附件里，直接读，不用再 cat。"
+                    % (len(ready), human_bytes(total),
+                       ", ".join(os.path.basename(path) for path in ready)))
                 try:
-                    total += os.path.getsize(path)
-                except OSError:
+                    save_config(self.config)
+                except Exception:
                     pass
-            parts.append("已附上 %d 个文件（共 %s）：%s\n正文就在附件里，直接读，不用再 cat。"
-                         % (len(reads), human_bytes(total),
-                            ", ".join(os.path.basename(path) for path in reads)))
-            try:
-                save_config(self.config)
-            except Exception:
-                pass
+            if missing:
+                # 明说没附上的原因，别像 0.1.88 那样静默——云端会以为附件丢了。
+                parts.append("没附上（本轮执行后仍不存在 / 超过 100 MiB）：%s"
+                             % ", ".join(os.path.basename(path) for path in missing))
         sent = self.send("\n\n".join(parts), relay=True)
         if self.config.get("attach"):
             # 发送失败（被顶掉/进程没起来）时也要清，否则下一轮会带着旧附件偷跑
