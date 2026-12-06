@@ -34,7 +34,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.96"
+VERSION = "0.1.97"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -700,6 +700,11 @@ class Runner:
             turn.phase = "结束"
         if payload and payload.get("error") and not turn.error:
             turn.error = str(payload["error"])
+            # 0.1.97：task_unavailable 真正的原因在 message 里（"Could not confirm task
+            # state; … aborted due to timeout"），只取 error 会丢掉「哪一步超时」。
+            detail = str(payload.get("message") or "").strip()
+            if detail and detail not in turn.error:
+                turn.error = (turn.error + " · " + detail)[:300]
             # 0.1.47：CLI 的 error 字段常常只有一句 "unknown model"，
             # 真正有用的（可用模型清单、登录失效细节）在 stderr 那一行，一起带上。
             tail = meaningful_tail(turn.raw_err)
@@ -2689,7 +2694,13 @@ class Session:
             denied = self._workspace_denied(turn)
             # 只有「连接被掐断」才值得续等；CLI 自己超时中止的那一轮服务端已经收尾，
             # 续等只会拿到 cancelled，反而把人拖在假「还在跑」上。
-            recoverable = any(key in lowered for key in ("timeout", "terminated", "disconnect", "econnreset"))
+            # 0.1.97：task_unavailable 是 CLI 读回执时单次 IM 查询超过 10 秒
+            # （turns.mjs 里 headless 的 remaining() 上限就是 10000ms），任务本身
+            # 并没有被取消，runId 也还在——这种情况必须接管续读，绝不能重发。
+            lookup_lost = ("task_unavailable" in lowered
+                           or "could not confirm task state" in lowered)
+            recoverable = lookup_lost or any(
+                key in lowered for key in ("timeout", "terminated", "disconnect", "econnreset"))
             # 整轮没启动的，续等也是白续（服务端那一轮根本没建任务），直接报因。
             if denied:
                 recoverable = False
@@ -2712,6 +2723,11 @@ class Session:
                     cloud_hint = "云端查不到这一轮的 run（可能整轮没建起来），直接重发即可。"
             if denied:
                 message = denied
+            elif lookup_lost:
+                # 0.1.97：单次 10 秒上限读不到快照，不是任务结束、更不是风控。
+                message = ("CLI 读回执失败（task_unavailable）：单次查询超过 10 秒上限，"
+                           "这一轮没有被取消，run 还在服务端。"
+                           "正在用同一 runId 续读，不要重发。")
             elif "terminated" in lowered:
                 message = "连接中断（terminated）。" + (
                     cloud_hint or "任务仍在服务端：要用「续等」接管，不要重发")
