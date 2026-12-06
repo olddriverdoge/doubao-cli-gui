@@ -286,6 +286,7 @@ if eff_timeout != raw_timeout:
     rows.append(("timeout", "%d  →  实际 %d（审批模式保底，等审批也算时间）" % (raw_timeout, eff_timeout)))
 else:
     rows.append(("timeout", raw_timeout))
+rows.append(("记账自动放行", "开（只限 CLI 自己的 trajectory/memory/…）" if config.get("auto_approve_internal") else "关"))
 space = str(config.get("workspace") or "")
 if space and not os.path.isabs(space):
     # 0.1.65：相对路径会被 CLI 按它自己的 cwd 解析，容易指到别处/项目根，明说。

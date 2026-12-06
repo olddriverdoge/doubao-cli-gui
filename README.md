@@ -186,6 +186,31 @@ Tampermonkey → 该脚本 →「检查更新」即可升到当前服务版本�
 
 看到这句就说明：页面行为对应的不是这份代码。
 
+## 一轮连问 12 次审批，然后整轮被取消（0.1.74）
+
+真机 0.1.72 那一轮：`state.logs` 里连着 12 条
+`Approve local.workspace.apply: ensure_dir/write_file (...)`，`y` 全回上了，
+最后回执却是：
+
+```
+"accepted": true, "status": "cancelled", "tasks": {"total": 0, ...}
+```
+
+`tasks.total = 0` 说明它连任务都没开始——这 12 个 `board.md` / `findings.jsonl` /
+`briefing.md` / `assignment.md` / `scratch` / `tool-results` / `socket` /
+`scripts` / `states` / `poll-monitors` 全是 CLI 自己的运行脚手架，不是你要的文件。
+`timeout` 有 900 秒保底、从 models 到取消只隔 30 秒，所以**不是超时**，
+是被显式取消（最可能是期间又发了一次、走了「强制接管」，把上一轮杀了）。
+
+0.1.74：
+
+- `INTERNAL_APPLY_NAMES` 补齐到真机观测到的全部名字；
+- 审批弹窗对记账类多一个按钮「记账以后都放行」，点了写 `auto_approve_internal`，
+  以后只有真正的文件/命令操作才问你（默认关，`diag` 能看到开关）；
+- `state.actions` 记录最近 20 个动作（`send:send`、`force-takeover`、`stop`、
+  `resume`、`allow:once|turn|internal`），下一个「到底谁把它掐了」不用再猜；
+- `canResume` 在 `cancelled_run` 上直接为 false，不给死轮次留「续等」按钮。
+
 ## 「接管中·上次失败」到底卡没卡（0.1.73）
 
 真机点完「本轮都允许」后，浮条写着「接管中·上次失败」，人不知道是这轮卡住了、

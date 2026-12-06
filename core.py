@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.73"
+VERSION = "0.1.74"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -41,12 +41,11 @@ APPROVAL_TIMEOUT_FLOOR = 900
 # CLI 每轮开头会给自己写记账文件（trajectory.jsonl / memory / MEMORY.md / attachments），
 # 这些不是用户的文件操作，却一样会弹审批。前端据此显示「这是 CLI 自己的记账」提示。
 INTERNAL_APPLY_NAMES = {
-    "trajectory.jsonl",
-    "memory",
-    "MEMORY.md",
-    "attachments",
-    "sessions",
-    "notes",
+    # 0.1.72 观测到的 4 个
+    "trajectory.jsonl", "memory", "MEMORY.md", "attachments", "sessions", "notes",
+    # 0.1.74：真机一轮里实际连问了 12 次，全是 CLI 自己的运行脚手架
+    "board.md", "findings.jsonl", "briefing.md", "assignment.md",
+    "scratch", "tool-results", "socket", "scripts", "states", "poll-monitors",
 }
 
 CONFIG_DIR = os.path.join(
@@ -738,6 +737,7 @@ class Runner:
             turn.term.terminate()
         except Exception:
             return False
+        self._act("stop")
         turn.stopped = True
         turn.phase = "已中止"
         self.on_event("turn_update", turn)
@@ -1059,6 +1059,9 @@ class Session:
         self.log_ts: List[float] = []
         self.last_output_at = 0.0
         self.log_seq = 0
+        # 0.1.74：谁在这一轮里干了什么（send / force / stop / resume / allow）。
+        # 真机那次「点了审批还是被取消」，就是没有这层记录，只能靠猜。
+        self.actions: List[dict] = []
         self._load_history()
         threading.Thread(target=self._ticker, daemon=True).start()
         threading.Thread(target=self._trace_ticker, daemon=True).start()
@@ -1106,6 +1109,8 @@ class Session:
             "elapsed": int(time.time() - self.started_at) if self.started_at else 0,
             "approval": self.approval,
             "approvalCount": self.approval_count,
+            # 0.1.74：最近 10 个动作，用来还原「这一轮到底被谁掐掉的」
+            "actions": self.actions[-10:],
             "pending": self.pending,
             "stalled": self.stalled,
             "trace": self.trace,
@@ -1133,6 +1138,7 @@ class Session:
                 # 0.1.72：真正传给 CLI 的值（审批模式下有保底），和配置值分开显示，
                 # 免得 diag 上写 150、实际跑 900，排查时对不上。
                 "timeoutEffective": self.runner.cli_timeout(),
+                "autoApproveInternal": bool(self.config.get("auto_approve_internal")),
                 "skills": self.config.get("skills", True),
                 "enterprise": bool(self.config.get("enterprise")),
                 "project": self.config.get("project") or "",
@@ -1290,7 +1296,10 @@ class Session:
             "canAnswer": bool(self.pending),
             "autoAllowTurn": bool(self.turn_allow_all),
             "canSend": self.status not in ("running", "approval"),
-            "canResume": bool(self.conversation_id and self.run_id),
+            # 0.1.74：这一轮 CLI 已经 cancelled 了，就别再给「续等」按钮；
+            # 点下去只会再拿一次 cancelled。
+            "canResume": bool(self.conversation_id and self.run_id
+                              and self.run_id != (self.cancelled_run or "")),
             "canStop": self.status in ("running", "approval", "stalled"),
             "workspace": self.config.get("workspace"),
             "mode": self.config.get("mode"),
@@ -1388,6 +1397,7 @@ class Session:
                 "idleFor": round(idle_for, 1),
             }
         why = "用户强制接管"
+        self._act("force-takeover")
         self.runner.abandon()
         self.status = "idle"
         self.phase = "空闲"
@@ -1404,6 +1414,7 @@ class Session:
             return {"ok": False, "error": "消息不能为空"}
         blocked = self.supersede_if_stuck(supersede, force)
         if blocked is not None:
+            self._act("send-rejected" + ("-force" if force else ""))
             return blocked
         self.pending = None
         self.stalled = False
@@ -1454,17 +1465,34 @@ class Session:
             self.started_at = 0.0
             self.emit(self._status_event())
             return {"ok": False, "error": "已有任务在跑"}
+        self._act("send:" + label)
         return {"ok": True, "conversationId": self.conversation_id}
+
+    def _act(self, kind: str) -> None:
+        self.actions.append({
+            "at": int(time.time()),
+            "action": str(kind)[:40],
+            "runId": self.run_id,
+            "cid": self.conversation_id,
+        })
+        self.actions = self.actions[-20:]
 
     def approve(self, allowed: bool, scope: str = "once") -> dict:
         if self.approval is None:
             return {"ok": False, "error": "没有待审批的请求"}
         detail = self.approval
         self.approval = None
+        if allowed and scope == "internal":
+            # 0.1.74：只放行「CLI 自己的记账文件」，别的写操作照旧问人。
+            # 是真机上点了按钮才写盘，不是我替他决定的。
+            self.config["auto_approve_internal"] = True
+            save_config(self.config)
+            self._notice("以后自动放行 CLI 记账写入（trajectory/memory/attachments 等），其它操作照旧问你")
         if allowed and scope in ("turn", "always"):
             # 0.1.70：以前写进 config 字典，这一轮任何一次 save_config 都会带上磁盘，
             # 下一轮甚至重启后仍然生效，审批弹窗被永久静默。现在只记内存，收轮清掉。
             self.turn_allow_all = True
+        self._act(("allow:" if allowed else "deny:") + str(scope))
         if not self.runner.approve(allowed):
             return {"ok": False, "error": "审批已失效"}
         self._notice(("已允许" if allowed else "已拒绝") + " · " + (detail.get("tool") or "操作"))
@@ -1657,7 +1685,10 @@ class Session:
         head = operation.split("(")[0].strip()
         key = f"{tool}:{head}"
         allowed = set(self.config.get("auto_approve") or [])
-        if not getattr(self, "turn_allow_all", False) and "*" not in allowed and key not in allowed:
+        # 0.1.74：用户在弹窗上点过「记账以后都放行」才走这条；默认关。
+        internal_ok = bool(approval.get("internal")) and bool(self.config.get("auto_approve_internal"))
+        if not internal_ok and not getattr(self, "turn_allow_all", False) \
+                and "*" not in allowed and key not in allowed:
             return
         self.approval = None
         self.runner.approve(True)
@@ -2073,6 +2104,7 @@ class Session:
             argv += ["--profile", str(self.config["profile"])]
         argv += ["--timeout", str(self.runner.cli_timeout()), "--json"]
         self._remember_run()
+        self._act("resume" + (":auto" if auto else ""))
         self.status = "running"
         self.phase = "续等" if not auto else "自动接管"
         self.stalled = False
