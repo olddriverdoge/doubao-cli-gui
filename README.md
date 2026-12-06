@@ -150,6 +150,22 @@ Available models: 自动, 豆包 2.1 Lite, …, DeepSeek V4.1 Flash, …
 
 **云端通讯不动**：不满足接管条件（无手势 / 探针模式 / 桥接离线）时，`fetch` 原样 `rawFetch.apply(...)` 放行给官方；我们只旁观、不改写响应，也不消费原始流（`res.clone()` 读副本）。
 
+## `supervise/ok: file does not exist` 是什么意思（0.1.57）
+
+`sv` 只是「给 runsv 发命令」的客户端，`runsvdir` 才是真正的监管进程。目录里没有 `runsvdir` 管着的时候，`runsvdir` 不会创建 `supervise/`，`sv up` 就只能报 `unable to open supervise/ok: file does not exist`——不是 run 脚本没写对，是**没人在监管**。
+
+两种解法：
+
+1. **让 termux-services 起 runsvdir**：新开一个 Termux 会话（`$PREFIX/etc/profile.d/start-services.sh` 会在登录时启动），或手动
+   ```bash
+   SVDIR=$PREFIX/var/service
+   pgrep -f "runsvdir $SVDIR" || nohup runsvdir "$SVDIR" >/dev/null 2>&1 &
+   SVDIR=$PREFIX/var/service sv up doubao-gui
+   ```
+2. **完全不用 sv**：`bash ~/.config/doubao-cli-gui/service.sh`（setsid 兜底，终端关掉不退，开机自启交给 Termux:Boot 里的同一份逻辑）。
+
+0.1.57 起：Termux 开机脚本会先检查并拉起 `runsvdir` 再 `sv up`；`service-status` 会额外告诉你 `runsvdir` 在不在、端口通不通，不再只给一个 unknown。
+
 ## Termux 服务目录修对了（0.1.56）
 
 0.1.55 把 `run` 脚本写到了 `~/var/service/doubao-gui/run`，但 `sv` 只认 `$PREFIX/var/service`，于是 `sv up` 报「unable to change to service directory: file does not exist」。

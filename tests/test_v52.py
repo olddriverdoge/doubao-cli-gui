@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.56：官方页面只做展示；发送与多轮交给 CLI，前端不得干扰。"""
+"""0.1.57：官方页面只做展示；发送与多轮交给 CLI，前端不得干扰。"""
 import io
 import os
 import sys
@@ -46,9 +46,9 @@ class PolicyCase(unittest.TestCase):
             return json.loads(response.read().decode("utf-8"))
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.56")
+        self.assertEqual(core.VERSION, "0.1.57")
         js = io.open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
-        self.assertIn("var SCRIPT_VERSION = '0.1.56';", js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.57';", js)
 
     def test_no_dedupe_left(self) -> None:
         src = io.open(os.path.join(ROOT, "server.py"), encoding="utf-8").read()

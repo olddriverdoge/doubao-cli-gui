@@ -53,8 +53,8 @@ class ScriptCase(unittest.TestCase):
             self.text = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.56")
-        self.assertIn("// @version      0.1.56", self.text)
+        self.assertEqual(core.VERSION, "0.1.57")
+        self.assertIn("// @version      0.1.57", self.text)
 
     def test_single_port(self) -> None:
         self.assertIn("var DEFAULT_BASES = ['http://127.0.0.1:8989'];", self.text)

@@ -25,7 +25,7 @@ class SupersedeCase(unittest.TestCase):
         self.session = core.Session(_cfg(core.CONFIG_DIR), lambda event: None)
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.56")
+        self.assertEqual(core.VERSION, "0.1.57")
 
     def test_running_never_taken_by_idle(self) -> None:
         self.session.status = "running"

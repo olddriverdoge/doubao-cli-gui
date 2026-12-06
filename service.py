@@ -22,6 +22,19 @@ SERVICE = "doubao-gui"
 UNIT_NAME = SERVICE + ".service"
 
 
+def _port_alive(port: int, host: str = "127.0.0.1") -> bool:
+    import socket
+    probe = socket.socket()
+    probe.settimeout(0.6)
+    try:
+        probe.connect((host, int(port)))
+        return True
+    except Exception:
+        return False
+    finally:
+        probe.close()
+
+
 def detect_kind(environ=None, prefix: str = "") -> str:
     env = environ if environ is not None else os.environ
     prefix = prefix or env.get("PREFIX", "")
@@ -68,7 +81,16 @@ def termux_boot_text(app_dir: str, python: str, port: int, log_path: str) -> str
     return """#!/data/data/com.termux/files/usr/bin/sh
 # Termux:Boot 开机自启（放在 ~/.termux/boot/ 并 chmod +x）
 termux-wake-lock 2>/dev/null || true
-if command -v sv >/dev/null 2>&1; then
+SVDIR="${{PREFIX:-/data/data/com.termux/files/usr}}/var/service"
+export SVDIR
+# runsvdir 不在的话 sv up 只会报 supervise/ok 不存在，这里先把它拉起来
+if [ -d "$SVDIR" ] && ! pgrep -f "runsvdir $SVDIR" >/dev/null 2>&1; then
+  if command -v runsvdir >/dev/null 2>&1; then
+    nohup runsvdir "$SVDIR" >/dev/null 2>&1 &
+    sleep 1
+  fi
+fi
+if command -v sv >/dev/null 2>&1 && [ -d "$SVDIR/doubao-gui" ]; then
   sv up doubao-gui 2>/dev/null && exit 0
 fi
 nohup {python} {app}/server.py --port {port} >> "{log}" 2>&1 &
@@ -155,8 +177,11 @@ def install(kind: str, app_dir: str, port: int, home: str = "", prefix: str = ""
         service_dir = svdir(prefix)
         hints += [
             "pkg install termux-services termux-boot   # 没装服务/开机自启才需要",
-            "sv-enable doubao-gui 2>/dev/null || SVDIR=%s sv up doubao-gui" % service_dir,
+            # 0.1.57：runsvdir 没起时 sv 只会说 supervise/ok 不存在，先把 runit 拉起来
+            'pgrep -f "runsvdir %s" >/dev/null || nohup runsvdir %s >/dev/null 2>&1 &' % (service_dir, service_dir),
+            "SVDIR=%s sv up doubao-gui" % service_dir,
             "SVDIR=%s sv status doubao-gui" % service_dir,
+            "不想用 sv：bash %s  # setsid 兜底，不依赖 runsvdir" % target["generic"],
             "装 Termux:Boot 后，开机脚本已放到 ~/.termux/boot/（记得在系统里打开 Termux:Boot 一次）",
         ]
     else:
@@ -205,6 +230,7 @@ def status(kind: str, home: str = "", prefix: str = "", port: int = 8989) -> dic
     target = paths(kind, home, prefix)
     installed = any(os.path.isfile(path) for path in target.values())
     active = ""
+    extra = {}
     if kind == "systemd":
         try:
             active = subprocess.run(["systemctl", "--user", "is-active", UNIT_NAME],
@@ -218,7 +244,17 @@ def status(kind: str, home: str = "", prefix: str = "", port: int = 8989) -> dic
                                     text=True, timeout=5, env=env).stdout.strip()
         except Exception:
             active = "unknown"
-    return {"kind": kind, "installed": installed, "active": active, "files": target, "port": int(port)}
+        try:
+            running_dirs = subprocess.run(["pgrep", "-af", "runsvdir"],
+                                          capture_output=True, text=True, timeout=5).stdout
+            extra["runsvdir"] = svdir(prefix) in running_dirs
+        except Exception:
+            extra["runsvdir"] = None
+        extra["port_alive"] = _port_alive(int(port))
+    result = {"kind": kind, "installed": installed, "active": active, "files": target,
+              "port": int(port)}
+    result.update(extra)
+    return result
 
 
 def main(argv=None) -> int:

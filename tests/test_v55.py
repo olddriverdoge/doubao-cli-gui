@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.56：把 GUI + 本地 CLI 注册成常驻服务，重启后能接回没跑完的那一轮。"""
+"""0.1.57：把 GUI + 本地 CLI 注册成常驻服务，重启后能接回没跑完的那一轮。"""
 import io
 import json
 import os
@@ -33,6 +33,16 @@ class UnitCase(unittest.TestCase):
         boot = service.termux_boot_text("/data/app", "/usr/bin/python3", 8989, "/tmp/s.log")
         self.assertIn("sv up doubao-gui", boot)
         self.assertIn("nohup", boot)
+        # 0.1.57：runsvdir 没起时 sv 只会报 supervise/ok 不存在，开机脚本要先拉起它
+        self.assertIn("runsvdir", boot)
+        self.assertIn('pgrep -f "runsvdir $SVDIR"', boot)
+
+    def test_status_reports_runsvdir_and_port(self) -> None:
+        home = tempfile.mkdtemp(prefix="v57s-")
+        info = service.status("termux", home=home, prefix=os.path.join(home, "usr"), port=65001)
+        self.assertIn("runsvdir", info)
+        self.assertIn("port_alive", info)
+        self.assertFalse(info["port_alive"])
 
     def test_generic_script_detaches(self) -> None:
         text = service.generic_script_text("/opt/app", "/usr/bin/python3", 8989, "/tmp/s.log")
@@ -64,7 +74,7 @@ class InstallCase(unittest.TestCase):
             self.assertTrue(os.path.isfile(path), path)
             self.assertTrue(os.stat(path).st_mode & stat.S_IXUSR, path)
         self.assertTrue(os.path.isfile(os.path.join(home, ".termux", "boot", "doubao-gui.sh")))
-        # 0.1.56：run 脚本必须在 $PREFIX/var/service，不能在 $HOME/var/service
+        # 0.1.57：run 脚本必须在 $PREFIX/var/service，不能在 $HOME/var/service
         run = os.path.join(prefix, "var", "service", "doubao-gui", "run")
         self.assertIn(run, result["files"])
         self.assertFalse(os.path.exists(os.path.join(home, "var", "service", "doubao-gui", "run")))
