@@ -34,6 +34,31 @@
 5. **只允许页面脚本发送**：捕获到的聊天一律不得自动提交。
 6. **验收优先用前后端控制台与自动化测试**，不做截图、避免识图操作。
 
+## 这是什么（3 分钟版）
+
+官方豆包网页只当「画面」，输入框被注入脚本接管：你发的消息由**本机**
+第三方 `doubao-cli` 真实执行（多轮、审批、工作区、补充信息全在本机），
+历史照旧云端同步。本机常驻一个纯标准库的 Python 服务（127.0.0.1:8989），
+网页脚本、自建 GUI、审计日志共用这一个端口。另有 Termux 一键安装器
+与 Android APK 外壳。
+
+**它做什么**：接管发送、审批弹窗（允许/本轮全允许/拒绝）、补充信息、
+发送审计与动作留痕、模型切换、多轮不被打断、卡住自诊断（diag/state）。
+
+**它不做什么**：不伪造历史、不换皮、不自动替你点审批（不设「始终允许」）、
+不逆向官方接口；CLI 不支持的（如原地答问）会诚实降级并说清楚。
+
+## 兼容性声明
+
+- 只验证过第三方 `doubao-cli` **0.23.x**（`Fullstop000/doubao-cli`，
+  Termux/linux）。官方 `@bytedance/doubao-cli` 无 Android arm64 构建，
+  装不上 Termux，不受支持。
+- `sessions answer` 子命令在 0.23.3/0.23.4 不存在：补充信息默认保留问题、
+  请去豆包 App 回答；可在浮条「更多」里打开「用新消息续答」，
+  把回答当作新一条消息送出（新开一轮，语义不同，慎开）。
+- CLI 更新后 argv/回执契约可能漂移；出问题时先跑 `doubao-gui diag`，
+  它会把「代码版本 ≠ 线上版本」和 CLI 状态摆出来。
+
 ## 三步装上
 
 前置：Termux 里 `doubao` 已登录（`doubao headless login --profile termux`）。
@@ -200,6 +225,16 @@ Tampermonkey → 该脚本 →「检查更新」即可升到当前服务版本�
 ```
 
 看到这句就说明：页面行为对应的不是这份代码。
+
+## 补充信息可选「新消息续答」+ 安装器默认分支修正（0.1.79）
+
+- `sessions answer` 在 0.23.3/0.23.4 确实不存在（云主机复核）。0.1.79 起
+  浮条「更多」新增「补充」选项：默认「保守」保留问题回 App 回答；
+  选「用新消息续答」后，答问失败会自动把你的回答作为新一条消息发给
+  agent（新开一轮，不回原地续等）。默认关闭，属显式选择。
+- install.sh 默认分支从 main（停在 0.1.48）临时改到 **feat/login-ui**，
+  一键安装不再拿到 19 个版本前的旧代码；用户确认合并主线后改回 main。
+- README 新增「这是什么（3 分钟版）」与「兼容性声明」，配套 docs/REVIEW.md。
 
 ## CORS 白名单 + CI 全量 + 审查报告（0.1.78）
 
@@ -772,7 +807,7 @@ doubao-gui stop
 ## 安装（Termux）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/olddriverdoge/doubao-cli-gui/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/olddriverdoge/doubao-cli-gui/feat/login-ui/install.sh | bash
 doubao headless login --profile termux
 ```
 

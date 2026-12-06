@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.78
+// @version      0.1.79
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.78';
+  var SCRIPT_VERSION = '0.1.79';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -718,6 +718,7 @@
     reply_schema: 'JSON：填 JSON Schema 时，要求 CLI 以结构化 JSON 回复（--expect-json）。留空 = 普通文本回复。',
     skills: '技能：是否允许 agent 使用技能（CLI --skills）。关闭后只能用内置工具。',
     enterprise: '企业知识：是否开启企业知识检索（CLI --enterprise）。需要账号有权限。',
+    answer_via_send: '补充信息：本机 CLI 没有 sessions answer 子命令时怎么办。保守（默认）= 保留问题、去豆包 App 回答；用新消息续答 = 把你的回答当成一条新消息发给 agent（新开一轮，不再原地续等）。',
     profile: 'profile：CLI 的多账号/多环境配置名（--profile），换账号登录时用。留空 = 默认。'
   };
 
@@ -1061,6 +1062,7 @@
         '<div class="dbg-row"><span>JSON<b class="dbg-help" data-help="reply_schema" title="JSON：要求结构化回复时的 schema">?</b></span><input type="text" data-k="reply_schema" placeholder="留空 = 不要结构化回复"></div>',
         '<div class="dbg-row"><span>技能<b class="dbg-help" data-help="skills" title="技能：是否允许 agent 使用技能">?</b></span><select data-k="skills"><option value="1">启用</option><option value="0">关闭</option></select>',
           '<span>企业知识<b class="dbg-help" data-help="enterprise" title="企业知识：是否启用企业知识检索">?</b></span><select data-k="enterprise"><option value="0">关</option><option value="1">开</option></select></div>',
+        '<div class="dbg-row"><span>补充<b class="dbg-help" data-help="answer_via_send" title="补充信息：CLI 缺 sessions answer 时怎么办">?</b></span><select data-k="answer_via_send"><option value="0">保守（回 App 回答）</option><option value="1">用新消息续答（新开一轮）</option></select></div>',
         '<div class="dbg-row"><span>profile<b class="dbg-help" data-help="profile" title="profile：多账号/多环境配置名">?</b></span><input type="text" data-k="profile" placeholder="CLI --profile"></div>',
         '<div class="dbg-helpbox"></div>',
         '<div class="dbg-logs"></div>',
@@ -1288,7 +1290,7 @@
         return;
       }
       var value = ev.target.value;
-      if (key === 'skills' || key === 'enterprise') value = value === '1';
+      if (key === 'skills' || key === 'enterprise' || key === 'answer_via_send') value = value === '1';
       if (key === 'timeout') value = parseInt(value, 10) || 600;
       if (key === 'mcp') value = String(value).split(',').map(function (s) { return s.trim(); }).filter(Boolean);
       if (key === 'attach') value = String(value).split(',').map(function (s) { return s.trim(); }).filter(Boolean);
@@ -2164,6 +2166,8 @@
     if (sk) sk.value = cfg.skills === false ? '0' : '1';
     var ent = dock.querySelector('[data-k="enterprise"]');
     if (ent) ent.value = cfg.enterprise ? '1' : '0';
+    var ans = dock.querySelector('[data-k="answer_via_send"]');
+    if (ans) ans.value = cfg.answer_via_send ? '1' : '0';
 
     // 日志（0.1.73：带时间戳、点一下展开/收起，不用再猜「卡住还是还在跑」）
     var logs = dock.querySelector('.dbg-logs');

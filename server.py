@@ -1144,6 +1144,10 @@ class Handler(BaseHTTPRequestHandler):
         if "skills" in payload:
             config["skills"] = bool(payload["skills"])
             changed = True
+        if "answer_via_send" in payload:
+            # 0.1.79：CLI 缺 sessions answer 时是否用 send 新开一轮续答（默认关，用户显式打开）
+            config["answer_via_send"] = bool(payload["answer_via_send"])
+            changed = True
         if "enterprise" in payload:
             config["enterprise"] = bool(payload["enterprise"])
             changed = True

@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.78"
+VERSION = "0.1.79"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -1315,6 +1315,7 @@ class Session:
             "timeoutEffective": (self.runner.cli_timeout() if hasattr(self.runner, "cli_timeout")
                                   else int(self.config.get("timeout") or 600)),
             "autoApproveInternal": bool(self.config.get("auto_approve_internal")),
+            "answer_via_send": bool(self.config.get("answer_via_send")),
             "version": VERSION,
             "messageCount": len(self.messages),
             "logs": self.logs[-40:],
@@ -1936,6 +1937,18 @@ class Session:
             lines = [line for line in ((result.stderr or "") + "\n" + (result.stdout or "")).splitlines() if line.strip()]
             reason = " / ".join(lines[-2:])[:300] or ("exit %s" % result.returncode)
             lowered = reason.lower()
+            if self.config.get("answer_via_send"):
+                # 0.1.79：CLI 没有 sessions answer 时，按配置用 send 新开一轮把答案送出去。
+                # 语义不同（新开一轮而非原地续答），默认关闭，由用户显式打开。
+                self.pending = None
+                sent = self.send("\n".join(texts))
+                if sent.get("ok"):
+                    self._notice("CLI 没有 sessions answer，已按 answer_via_send 用新消息送出答案（新开一轮）")
+                    self.emit(self._status_event())
+                    return {"ok": True, "answered": True, "following": True, "viaSend": True}
+                self.pending = detail
+                return {"ok": False, "needsApp": True, "kept": True,
+                        "error": "answer_via_send 新开一轮失败：%s" % str(sent.get("error") or "未知原因")}
             if any(key in lowered for key in ("unknown", "no such", "invalid choice", "not found", "usage:")):
                 return {"ok": False, "needsApp": True, "kept": True,
                         "error": "这个 CLI 没有 sessions answer，请在豆包 App 回答（问题还在）：%s" % reason}

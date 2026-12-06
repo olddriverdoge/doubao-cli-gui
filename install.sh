@@ -2,13 +2,13 @@
 # doubao-cli-gui 的 Termux 安装器。
 #
 # 远程一键（推荐）：
-#   curl -fsSL https://raw.githubusercontent.com/olddriverdoge/doubao-cli-gui/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/olddriverdoge/doubao-cli-gui/feat/login-ui/install.sh | bash
 #
 # 本地（已 clone 或已解包）：
 #   bash install.sh
 #
 # 更新流程（在安装目录里）：
-#   git fetch origin main && git reset --hard origin/main
+#   git fetch origin feat/login-ui && git reset --hard origin/feat/login-ui
 #   bash install.sh          # 会校准工作区、校验版本、重启并探活
 #
 # 参数：
@@ -18,7 +18,7 @@
 #
 # 环境变量：
 #   DOUBAO_GUI_HOME    安装目录，默认 ~/doubao-cli-gui
-#   DOUBAO_GUI_BRANCH  分支，默认 main
+#   DOUBAO_GUI_BRANCH  分支，默认 feat/login-ui（主线合并前；合并 main 后改回 main）
 #   DOUBAO_GUI_REPO    owner/repo，默认 olddriverdoge/doubao-cli-gui
 #   DOUBAO_GUI_TOKEN   私有仓库才需要（公开仓库不用）
 #   DOUBAO_GUI_PORT    端口，默认 8989
@@ -33,7 +33,8 @@ fi
 set -u
 
 REPO="${DOUBAO_GUI_REPO:-olddriverdoge/doubao-cli-gui}"
-BRANCH="${DOUBAO_GUI_BRANCH:-main}"
+# 0.1.79：main 停在 0.1.48，新用户默认装 feat/login-ui；用户确认主线合并后改回 main
+BRANCH="${DOUBAO_GUI_BRANCH:-feat/login-ui}"
 DEST="${DOUBAO_GUI_HOME:-$HOME/doubao-cli-gui}"
 SHORTCUT_DIR="$HOME/.shortcuts"
 SHORTCUT="$SHORTCUT_DIR/豆包CLI.sh"
