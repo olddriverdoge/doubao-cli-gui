@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.76
+// @version      0.1.77
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.76';
+  var SCRIPT_VERSION = '0.1.77';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -167,6 +167,10 @@
     // 每次都带上身份，别让它靠猜。
     headers['X-Doubao-Bridge-Source'] = SEND_SOURCE;
     headers['X-Doubao-Bridge-Inst'] = INSTANCE_ID;
+    // 0.1.77：自报脚本版本。以前「界面还是旧的」只能靠人肉看浮条，
+    // 服务端根本不知道页面里跑的是哪一版；现在每次请求都带上，
+    // doubao-gui state / diag 能直接把「页面脚本 vX · N 秒前轮询」打出来。
+    headers['X-Doubao-Bridge-Ver'] = SCRIPT_VERSION;
     var t0 = nowMs();
     return fetch(BASE + path, {
       method: opts.method || 'GET',
@@ -1025,6 +1029,7 @@
         // 只要有 runId 就常驻这一颗，说明白它是干嘛的。
         '<span class="dbg-chip" data-resume-chip style="display:none"><button data-act="resume" '
           + 'title="本机进程断了、但云端这一轮还在跑：用同一个 run 把它接回来（不会重发、不会跑两遍）">续等</button></span>',
+        '<span class="dbg-chip"><button data-act="audit" title="发送审计 + 动作留痕">审计</button></span>',
         '<span class="dbg-chip"><button data-act="drawer">更多</button></span>',
         '<span class="dbg-chip"><button data-act="mode" title="点一下在「接管中」和「探针」之间切换">接管中</button></span>',
       '</div>',
@@ -1227,6 +1232,12 @@
         }
         cidSelReset();
         paint();
+        return;
+      }
+      if (act === 'audit') {
+        ensureAuditModal();
+        fillAuditModal();
+        document.getElementById(AU_ID).classList.add('open');
         return;
       }
       if (act === 'drawer') {
@@ -1528,6 +1539,95 @@
   // 官方页面的审批按钮只对云端那一轮有效。CLI 在本地跑出来的审批，
   // 必须由这里弹出来问人：允许一次 / 本轮都允许 / 始终允许 / 拒绝。
   var AP_ID = 'dbg-approval-modal';
+  var AU_ID = 'dbg-audit-modal';
+
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function ensureAuditModal() {
+    var has = document.getElementById(AU_ID);
+    if (has) return has;
+    if (!document.getElementById(AU_ID + '-style')) {
+      var st = document.createElement('style');
+      st.id = AU_ID + '-style';
+      st.textContent = [
+        '#' + AU_ID + '{position:fixed;left:0;right:0;top:0;bottom:0;z-index:2147483600;display:none;',
+        'align-items:flex-end;justify-content:center;background:rgba(0,0,0,.42)}',
+        '#' + AU_ID + '.open{display:flex}',
+        '#' + AU_ID + ' .dbg-au-card{width:100%;max-width:620px;margin:0 10px 10px;background:#1b1d21;color:#e8e8e8;',
+        'border-radius:16px;padding:14px 14px 10px;box-shadow:0 -10px 40px rgba(0,0,0,.55);display:flex;flex-direction:column;',
+        'max-height:76vh;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}',
+        '#' + AU_ID + ' .dbg-au-head{display:flex;align-items:center;justify-content:space-between;font-weight:600;font-size:15px;margin-bottom:6px}',
+        '#' + AU_ID + ' .dbg-au-head button{border:0;background:transparent;color:#aaa;font-size:22px;line-height:1;cursor:pointer;padding:0 6px}',
+        '#' + AU_ID + ' .dbg-au-body{overflow:auto;max-height:56vh;font:12px/1.6 ui-monospace,Consolas,monospace;background:rgba(255,255,255,.05);',
+        'border-radius:10px;padding:8px 10px}',
+        '#' + AU_ID + ' .dbg-au-sec{font-weight:600;color:#9ecbff;margin:6px 0 3px}',
+        '#' + AU_ID + ' .dbg-au-row{display:flex;gap:8px;word-break:break-all}',
+        '#' + AU_ID + ' .dbg-au-t{color:#8b93a1;flex:0 0 66px}',
+        '#' + AU_ID + ' .dbg-au-s{flex:0 0 64px}',
+        '#' + AU_ID + ' .dbg-au-s.ok{color:#7ee2a8}',
+        '#' + AU_ID + ' .dbg-au-s.bad{color:#ffb4b4}',
+        '#' + AU_ID + ' .dbg-au-r{flex:0 0 96px;color:#c9d1d9}',
+        '#' + AU_ID + ' .dbg-au-h{color:#e8e8e8}',
+        '#' + AU_ID + ' .dbg-au-empty{color:#8b93a1;padding:4px 0}',
+        '#' + AU_ID + ' .dbg-au-foot{display:flex;gap:8px;margin-top:10px}',
+        '#' + AU_ID + ' .dbg-au-foot button{flex:1;padding:9px 8px;border-radius:12px;border:1px solid rgba(255,255,255,.18);',
+        'background:transparent;color:#e8e8e8;font-size:13px;cursor:pointer}',
+        '#' + AU_ID + ' .dbg-au-tip{font-size:11px;color:#8b93a1;margin-top:8px;line-height:1.45}'
+      ].join('');
+      (document.head || document.documentElement).appendChild(st);
+    }
+    var m = document.createElement('div');
+    m.id = AU_ID;
+    m.innerHTML = [
+      '<div class="dbg-au-card">',
+      '<div class="dbg-au-head"><span>审计</span><button data-au="close">×</button></div>',
+      '<div class="dbg-au-body"></div>',
+      '<div class="dbg-au-foot"><button data-au="refresh">刷新</button><button data-au="close">关闭</button></div>',
+      '<div class="dbg-au-tip">busy 拒发、发送失败、审批放行、动作留痕都在这。0.1.75 起不再无声无息。</div>',
+      '</div>'
+    ].join('');
+    m.addEventListener('click', function (ev) {
+      var au = ev.target.getAttribute && ev.target.getAttribute('data-au');
+      if (au === 'close') {
+        m.classList.remove('open');
+      } else if (au === 'refresh') {
+        poll();
+        setTimeout(fillAuditModal, 400);
+      }
+    });
+    document.body.appendChild(m);
+    return m;
+  }
+
+  function fillAuditModal() {
+    var m = document.getElementById(AU_ID);
+    if (!m) return;
+    var body = m.querySelector('.dbg-au-body');
+    if (!body) return;
+    var d = S.data || {};
+    var audit = d.sendAudit || [];
+    var acts = d.actions || [];
+    var html = [];
+    html.push('<div class="dbg-au-sec">发送审计（' + audit.length + '）</div>');
+    if (!audit.length) html.push('<div class="dbg-au-empty">还没有发送记录</div>');
+    audit.forEach(function (a) {
+      html.push('<div class="dbg-au-row"><span class="dbg-au-t">' + esc(a.at) + '</span>'
+        + '<span class="dbg-au-s ' + (a.status === 'accepted' ? 'ok' : 'bad') + '">' + esc(a.status) + '</span>'
+        + '<span class="dbg-au-r">' + esc(a.reason) + '</span>'
+        + '<span class="dbg-au-h">' + esc(String(a.head || '').slice(0, 40)) + '</span></div>');
+    });
+    html.push('<div class="dbg-au-sec">动作留痕（' + acts.length + '）</div>');
+    if (!acts.length) html.push('<div class="dbg-au-empty">暂无动作（send / allow / stop / resume / force 会记在这）</div>');
+    acts.forEach(function (x) {
+      html.push('<div class="dbg-au-row"><span class="dbg-au-t">' + esc(x.at) + '</span>'
+        + '<span class="dbg-au-h">' + esc(x.action) + '</span></div>');
+    });
+    body.innerHTML = html.join('');
+  }
 
   function approvalKey(d) {
     if (!d || !d.approval) return '';

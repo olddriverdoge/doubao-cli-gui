@@ -186,8 +186,14 @@ def _take_intent(nonce: str, inst: str) -> bool:
 
 # 0.1.18：注入端心跳。网页脚本每次轮询 /api/web/state 都盖一个时间戳，
 # GUI 侧据此显示「官方页面：已连接 · N 秒前」，不用再去页面按 F12。
-WEB_SEEN = {"at": 0.0, "hits": 0, "url": "", "ua": ""}
+# 0.1.77：WEB_SEEN 只记「页面脚本」的请求。
+# 以前 diag / curl 自己也是请求，会把「页面 0s 前还有请求 · curl/8.x」盖上去，
+# 于是「页面到底还活着吗」永远看不出来（看一眼就把证据看没了）。
+# 现在页面请求单独记账，另留 WEB_ANY 记全部请求。
+WEB_SEEN = {"at": 0.0, "hits": 0, "url": "", "ua": "", "ver": ""}
+WEB_ANY = {"at": 0.0, "hits": 0, "ua": ""}
 WEB_SEEN_LOCK = threading.Lock()
+PAGE_VER_HEADER = "X-Doubao-Bridge-Ver"
 
 
 def _note_inst(inst: str, headers=None) -> None:
@@ -233,21 +239,42 @@ def _audit_send(status: str, reason: str, payload: dict, extra: dict = None) -> 
     SEND_AUDIT.append(row)
 
 
+def _looks_like_page(url: str, inst: str, ver: str) -> bool:
+    """只有页面脚本才会带实例头 / 版本头 / doubao.com 的 Referer。
+
+    curl、`doubao-gui diag` 自己的探测、别的本地进程都不带这些，
+    于是不会再冒充「页面还在轮询」。
+    """
+    if inst or ver:
+        return True
+    return "doubao.com" in (url or "").lower()
+
+
 def _web_note_seen(headers) -> None:
     try:
         url = str(headers.get("Referer") or "")[:300]
         ua = str(headers.get("User-Agent") or "")[:160]
         inst = str(headers.get(SEND_INST_HEADER) or "")[:40]
+        ver = str(headers.get(PAGE_VER_HEADER) or "")[:24]
     except Exception:
-        url, ua, inst = "", "", ""
+        url, ua, inst, ver = "", "", "", ""
     _note_inst(inst, headers)
+    now = time.time()
     with WEB_SEEN_LOCK:
-        WEB_SEEN["at"] = time.time()
+        WEB_ANY["at"] = now
+        WEB_ANY["hits"] = int(WEB_ANY.get("hits") or 0) + 1
+        if ua:
+            WEB_ANY["ua"] = ua
+        if not _looks_like_page(url, inst, ver):
+            return
+        WEB_SEEN["at"] = now
         WEB_SEEN["hits"] = int(WEB_SEEN.get("hits") or 0) + 1
         if url:
             WEB_SEEN["url"] = url
         if ua:
             WEB_SEEN["ua"] = ua
+        if ver:
+            WEB_SEEN["ver"] = ver
 
 
 def _web_audit_snapshot(limit: int = 20) -> list:
@@ -262,9 +289,17 @@ def _web_audit_snapshot(limit: int = 20) -> list:
 def _web_seen_snapshot() -> dict:
     with WEB_SEEN_LOCK:
         data = dict(WEB_SEEN)
+        any_data = dict(WEB_ANY)
     age = int(time.time() - data["at"]) if data.get("at") else None
     data["ageSeconds"] = age
     data["alive"] = bool(age is not None and age <= 15)
+    # 0.1.77：页面自报的脚本版本 vs 服务端版本。
+    # 不等就是「界面还是旧行为」的铁证，不用再让人肉看浮条。
+    data["stale"] = bool(data.get("ver") and data["ver"] != core.VERSION)
+    data["serverVersion"] = core.VERSION
+    data["anyAgeSeconds"] = (
+        int(time.time() - any_data["at"]) if any_data.get("at") else None
+    )
     return data
 
 
@@ -354,7 +389,8 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin") or "*"
         self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Access-Control-Allow-Headers",
-                         "Content-Type, X-Doubao-Bridge, X-Doubao-Bridge-Source, X-Doubao-Bridge-Inst")
+                         "Content-Type, X-Doubao-Bridge, X-Doubao-Bridge-Source, X-Doubao-Bridge-Inst, "
+                         "X-Doubao-Bridge-Ver")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Max-Age", "600")
         self.send_header("Vary", "Origin")

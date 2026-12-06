@@ -357,6 +357,13 @@ if audit:
     print("sendAudit")
     for a in audit[-10:]:
         print("   %s  %-9s %-14s %s" % (a.get("at"), a.get("status"), a.get("reason"), (a.get("head") or "")[:20]))
+seen = data.get("seen") or {}
+if seen.get("at"):
+    ver = str(seen.get("ver") or "未上报")
+    flag = "  ← 落后，刷新页面/更新脚本" if seen.get("stale") else ""
+    print("pageScript %s · %ss 前轮询%s" % (ver, seen.get("ageSeconds"), flag))
+else:
+    print("pageScript 还没有页面连上来")
 print("logs tail")
 for line in (data.get("logs") or [])[-8:]:
     print("   %s" % str(line)[:150])
@@ -432,7 +439,15 @@ print("%-14s %s" % ("服务版本", data.get("version")))
 seen = data.get("seen") or {}
 age = int(time.time() - float(seen.get("at") or 0)) if seen.get("at") else -1
 ua = str(seen.get("ua") or "")
-print("%-14s %s" % ("页面", ("%ds 前还有请求 · %s" % (age, ua[:40])) if age >= 0 else "还没有页面连上来"))
+if age >= 0:
+    ver = str(seen.get("ver") or "")
+    tail = (" · js " + ver) if ver else " · 未上报版本(旧脚本)"
+    print("%-14s %s" % ("页面", ("%ds 前还有请求 · %s%s" % (age, ua[:36], tail))))
+    if seen.get("stale"):
+        print("%-14s 页面脚本 %s 落后于服务 %s：刷新页面 / 更新用户脚本，否则界面还是旧行为"
+              % ("⚠ 脚本", ver, seen.get("serverVersion") or "?"))
+else:
+    print("%-14s %s" % ("页面", "还没有页面连上来"))
 '
   fi
 }
