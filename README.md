@@ -150,6 +150,19 @@ Available models: 自动, 豆包 2.1 Lite, …, DeepSeek V4.1 Flash, …
 
 **云端通讯不动**：不满足接管条件（无手势 / 探针模式 / 桥接离线）时，`fetch` 原样 `rawFetch.apply(...)` 放行给官方；我们只旁观、不改写响应，也不消费原始流（`res.clone()` 读副本）。
 
+## Termux 服务目录修对了（0.1.56）
+
+0.1.55 把 `run` 脚本写到了 `~/var/service/doubao-gui/run`，但 `sv` 只认 `$PREFIX/var/service`，于是 `sv up` 报「unable to change to service directory: file does not exist」。
+
+现在：
+
+- `run` 写到 `$PREFIX/var/service/doubao-gui/run`（`PREFIX` 取环境变量，取不到就从 `sys.executable` 推）。
+- 提示改成可复制的 `sv-enable doubao-gui`，或显式 `SVDIR=$PREFIX/var/service sv up doubao-gui`。
+- `service-status` 调 `sv` 时也带上 `SVDIR`，不然永远显示 unknown。
+- `uninstall-service` 会顺手清掉 0.1.55 误建的 `~/var/service/doubao-gui`。
+
+已经装错的，执行：`rm -rf ~/var/service/doubao-gui && doubao-gui install-service`，再 `sv-enable doubao-gui`。
+
 ## 像官方 CLI 一样常驻后台（0.1.55）
 
 官方 CLI 是「注册过的服务」：终端关了它还活着，重启回来还能接着干。之前这套工具靠 `nohup` 起进程，手机重启、Termux 被系统杀掉就没了，上一轮跑到哪也接不回来。

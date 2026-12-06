@@ -85,12 +85,31 @@ exec setsid {python} {app}/server.py --port {port} >> "{log}" 2>&1 < /dev/null
 """.format(app=app_dir, python=python, port=int(port), log=log_path)
 
 
+def termux_prefix() -> str:
+    """Termux 的 $PREFIX（例如 /data/data/com.termux/files/usr）。
+
+    sv 只认 $PREFIX/var/service，装到 $HOME/var/service 会报
+    「unable to change to service directory」。这里按 PREFIX → 解释器路径 → 兜底 找。
+    """
+    env_prefix = os.environ.get("PREFIX", "")
+    if "com.termux" in env_prefix:
+        return env_prefix
+    exe = sys.executable or ""
+    if "com.termux" in exe:
+        return os.path.dirname(os.path.dirname(exe))
+    return env_prefix or "/data/data/com.termux/files/usr"
+
+
+def svdir(prefix: str = "") -> str:
+    return os.path.join(prefix or termux_prefix(), "var", "service")
+
+
 def paths(kind: str, home: str, prefix: str) -> dict:
     if kind == "systemd":
         base = os.path.join(home, ".config", "systemd", "user")
         return {"unit": os.path.join(base, UNIT_NAME)}
     if kind == "termux":
-        prefix = prefix or os.path.expanduser("~")
+        prefix = prefix or termux_prefix()
         return {
             "run": os.path.join(prefix, "var", "service", SERVICE, "run"),
             "boot": os.path.join(home, ".termux", "boot", SERVICE + ".sh"),
@@ -113,6 +132,8 @@ def _write(path: str, text: str, mode: int = 0o755) -> str:
 def install(kind: str, app_dir: str, port: int, home: str = "", prefix: str = "",
             python: str = "") -> dict:
     home = home or os.path.expanduser("~")
+    if kind == "termux" and not prefix:
+        prefix = termux_prefix()
     python = python or sys.executable or "python3"
     app_dir = os.path.abspath(app_dir)
     log_path = os.path.join(home, ".config", "doubao-cli-gui", "server.log")
@@ -131,10 +152,12 @@ def install(kind: str, app_dir: str, port: int, home: str = "", prefix: str = ""
         written.append(_write(target["run"], termux_run_text(app_dir, python, port)))
         written.append(_write(target["boot"], termux_boot_text(app_dir, python, port, log_path)))
         written.append(_write(target["generic"], generic_script_text(app_dir, python, port, log_path)))
+        service_dir = svdir(prefix)
         hints += [
             "pkg install termux-services termux-boot   # 没装服务/开机自启才需要",
-            "sv up doubao-gui && sv status doubao-gui",
-            "装 Termux:Boot 后，开机脚本已放到 ~/.termux/boot/",
+            "sv-enable doubao-gui 2>/dev/null || SVDIR=%s sv up doubao-gui" % service_dir,
+            "SVDIR=%s sv status doubao-gui" % service_dir,
+            "装 Termux:Boot 后，开机脚本已放到 ~/.termux/boot/（记得在系统里打开 Termux:Boot 一次）",
         ]
     else:
         written.append(_write(target["generic"], generic_script_text(app_dir, python, port, log_path)))
@@ -156,11 +179,24 @@ def uninstall(kind: str, home: str = "", prefix: str = "") -> dict:
                 removed.append(path)
         except Exception:
             pass
+    if kind == "termux":
+        # 0.1.56：0.1.55 把 run 脚本错写到 ~/var/service（sv 只认 $PREFIX/var/service），清掉
+        legacy = os.path.join(home, "var", "service", SERVICE)
+        if os.path.isdir(legacy):
+            try:
+                for name in ("run", "down", "finish"):
+                    path = os.path.join(legacy, name)
+                    if os.path.isfile(path):
+                        os.unlink(path)
+                os.rmdir(legacy)
+                removed.append(legacy)
+            except Exception:
+                pass
     hints = []
     if kind == "systemd":
         hints = ["systemctl --user disable --now " + UNIT_NAME, "systemctl --user daemon-reload"]
     elif kind == "termux":
-        hints = ["sv down doubao-gui 2>/dev/null || true"]
+        hints = ["SVDIR=%s sv down doubao-gui 2>/dev/null || true" % svdir(prefix)]
     return {"ok": True, "kind": kind, "removed": removed, "hints": hints}
 
 
@@ -176,9 +212,10 @@ def status(kind: str, home: str = "", prefix: str = "", port: int = 8989) -> dic
         except Exception:
             active = "unknown"
     elif kind == "termux":
+        env = dict(os.environ, SVDIR=svdir(prefix))
         try:
             active = subprocess.run(["sv", "status", SERVICE], capture_output=True,
-                                    text=True, timeout=5).stdout.strip()
+                                    text=True, timeout=5, env=env).stdout.strip()
         except Exception:
             active = "unknown"
     return {"kind": kind, "installed": installed, "active": active, "files": target, "port": int(port)}

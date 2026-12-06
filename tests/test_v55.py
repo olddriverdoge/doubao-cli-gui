@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.55：把 GUI + 本地 CLI 注册成常驻服务，重启后能接回没跑完的那一轮。"""
+"""0.1.56：把 GUI + 本地 CLI 注册成常驻服务，重启后能接回没跑完的那一轮。"""
 import io
 import json
 import os
@@ -64,6 +64,35 @@ class InstallCase(unittest.TestCase):
             self.assertTrue(os.path.isfile(path), path)
             self.assertTrue(os.stat(path).st_mode & stat.S_IXUSR, path)
         self.assertTrue(os.path.isfile(os.path.join(home, ".termux", "boot", "doubao-gui.sh")))
+        # 0.1.56：run 脚本必须在 $PREFIX/var/service，不能在 $HOME/var/service
+        run = os.path.join(prefix, "var", "service", "doubao-gui", "run")
+        self.assertIn(run, result["files"])
+        self.assertFalse(os.path.exists(os.path.join(home, "var", "service", "doubao-gui", "run")))
+        self.assertTrue(any("SVDIR=" in hint for hint in result["hints"]))
+
+    def test_termux_prefix_from_env(self) -> None:
+        home = tempfile.mkdtemp(prefix="v56e-")
+        prefix = os.path.join(home, "usr")
+        old = os.environ.get("PREFIX")
+        os.environ["PREFIX"] = prefix
+        try:
+            result = service.install("termux", ROOT, 8989, home=home, python="/usr/bin/python3")
+        finally:
+            if old is None:
+                os.environ.pop("PREFIX", None)
+            else:
+                os.environ["PREFIX"] = old
+        self.assertIn(os.path.join(prefix, "var", "service", "doubao-gui", "run"), result["files"])
+
+    def test_uninstall_cleans_legacy_home_dir(self) -> None:
+        home = tempfile.mkdtemp(prefix="v56l-")
+        legacy = os.path.join(home, "var", "service", "doubao-gui")
+        os.makedirs(legacy)
+        with io.open(os.path.join(legacy, "run"), "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\n")
+        removed = service.uninstall("termux", home=home, prefix=os.path.join(home, "usr"))
+        self.assertIn(legacy, removed["removed"])
+        self.assertFalse(os.path.exists(legacy))
 
     def test_generic_install(self) -> None:
         home = tempfile.mkdtemp(prefix="v55g-")
