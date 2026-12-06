@@ -34,7 +34,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.89"
+VERSION = "0.1.90"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -163,6 +163,16 @@ FETCH_CHUNK = 256 * 1024                        # 边下边算 sha1，不整包�
 RELAY_TMP_SUFFIX = ".relaytmp"
 RELAY_TMP_MAX_AGE = 6 * 3600                    # 超过 6 小时的残渣才清，避开并发写
 
+# 0.1.90：改一个 126 KB 的文件不该整份往返。
+# 统一 diff 走 ```apply 块：先 `git apply --check` / `patch --dry-run` 试，过了才落盘，
+# 失败原样回灌不动文件。「读全文 → 改几行 → 应用 diff → 跑测试」的传输量只跟改动
+# 大小有关，跟文件多大无关。顺带绕开一个硬限制：块里不能出现三连续反引号，
+# 而带代码围栏的源码整份根本塞不进 write 块。
+APPLY_BLOCK_RE = re.compile(r"```(?:apply|patch|diff)[ \t]*\r?\n(.*?)```", re.S)
+MAX_APPLY_BLOCKS = 4
+MAX_APPLY_BYTES = 4 * 1024 * 1024
+APPLY_TIMEOUT = 30
+
 EXEC_RELAY_PROTOCOL = (
     "【本机执行协议】你在云端，无法直接访问用户机器。用代码块提要求，一次只用一种，"
     "不要解释、不要假装看到输出。run 块第一行请带唯一 NONCE（如 "
@@ -176,8 +186,12 @@ EXEC_RELAY_PROTOCOL = (
     "4) 要给本机送大文件/二进制/含代码围栏的正文，先把它放进对象存储换成短链，"
     "再给链接（一行一个：URL [目标路径] [sha1=...]，一次最多 8 个）：\n"
     "```fetch\nhttps://aka.doubaocdn.com/s/xxxx  docs/a.zip  sha1=...\n```\n"
-    "系统会在用户机器上按「写 → 取 → 执行 → 读」的顺序真实落盘 / 下载 / 跑命令 / "
-    "上传附件，结果作为下一条消息回给你。"
+    "5) 要改已存在的文件，给统一 diff（`--- a/x` / `+++ b/x` 头，一次最多 4 份）。"
+    "先预检再落盘，失败不动文件，失败原因会回灌：\n"
+    "```apply\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+new\n```\n"
+    "块里不要出现三连续反引号（会提前结束块）；要整份写含围栏的文件，走 fetch。\n"
+    "系统会在用户机器上按「写 → 取 → 改 → 执行 → 读」的顺序真实落盘 / 下载 / "
+    "打补丁 / 跑命令 / 上传附件，结果作为下一条消息回给你。"
 )
 
 SESSION_MUTATIONS = ("rename", "pin", "unpin", "archive", "unarchive", "move")
@@ -1314,6 +1328,97 @@ def fetch_files(workspace: str, items: List[tuple], limit: int = MAX_FETCH_BYTES
     return "\n\n".join(parts)
 
 
+def extract_apply_blocks(text: str, limit: int = MAX_APPLY_BLOCKS) -> List[str]:
+    """0.1.90：取出 ```apply / ```patch / ```diff 代码块，按出现顺序。
+
+    每个块是一份统一 diff（含 `--- a/x` / `+++ b/x` 头）。空块丢掉；
+    含 NUL 字节的直接丢（那是二进制，git apply 也拒）。
+    """
+    out: List[str] = []
+    for block in APPLY_BLOCK_RE.findall(text or ""):
+        body = block.strip("\n")
+        if not body.strip() or "\x00" in body:
+            continue
+        out.append(body + "\n")
+        if len(out) >= limit:
+            break
+    return out
+
+
+def patch_targets(patch: str) -> List[str]:
+    """从 `+++ b/path` 行里抠出会被改到的文件，只用于回灌汇报。"""
+    out: List[str] = []
+    for line in patch.splitlines():
+        if not line.startswith("+++"):
+            continue
+        raw = line[3:].strip().split("\t")[0].strip()
+        if not raw or raw == "/dev/null":
+            continue
+        if raw.startswith(("a/", "b/")):
+            raw = raw[2:]
+        if raw not in out:
+            out.append(raw)
+    return out
+
+
+def _apply_cmd(argv: List[str], root: str) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, cwd=root, capture_output=True, text=True,
+                          timeout=APPLY_TIMEOUT)
+
+
+def apply_blocks(workspace: str, patches: List[str],
+                 limit: int = MAX_APPLY_BYTES) -> str:
+    """0.1.90：按统一 diff 改本机文件，先试后落，失败不动一个字节。
+
+    优先 `git apply --check` → `git apply`（有 .git 时最稳）；
+    不是仓库就退回 `patch -p1 --batch --forward --dry-run` → 真打。
+    两种都失败就原样回报 stderr 前几行，文件保持原状。
+    """
+    parts: List[str] = []
+    root = workspace or os.getcwd()
+    is_git = os.path.isdir(os.path.join(root, ".git"))
+    for index, patch in enumerate(patches, 1):
+        raw = patch.encode("utf-8")
+        if len(raw) > limit:
+            parts.append("[%d] 超限（%d 字节 > %d），没有应用" % (index, len(raw), limit))
+            continue
+        targets = patch_targets(patch)
+        tmp = os.path.join(root, ".relay-apply-%d%s" % (index, RELAY_TMP_SUFFIX))
+        try:
+            with open(tmp, "wb") as handle:
+                handle.write(raw)
+            if is_git:
+                check = _apply_cmd(["git", "apply", "--check", "--whitespace=nowarn", tmp], root)
+            else:
+                check = _apply_cmd(["patch", "-p1", "--batch", "--forward",
+                                    "--dry-run", "-i", tmp], root)
+            if check.returncode != 0:
+                detail = ((check.stderr or "") + (check.stdout or "")).strip()
+                parts.append("[%d] 没有应用（预检失败，文件没动）\n%s" % (
+                    index, detail[:600] or "（无错误输出）"))
+                continue
+            if is_git:
+                done = _apply_cmd(["git", "apply", "--whitespace=nowarn", tmp], root)
+            else:
+                done = _apply_cmd(["patch", "-p1", "--batch", "--forward", "-i", tmp], root)
+            if done.returncode != 0:
+                detail = ((done.stderr or "") + (done.stdout or "")).strip()
+                parts.append("[%d] 应用失败（可能已部分落盘，先 git diff 看一眼）\n%s" % (
+                    index, detail[:600] or "（无错误输出）"))
+                continue
+            parts.append("[%d] 已应用 %d 个文件：%s\npatch_bytes=%d" % (
+                index, len(targets), ", ".join(targets) or "-", len(raw)))
+        except Exception as exc:
+            parts.append("[%d] 应用异常：%s" % (index, str(exc)[:200]))
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
+    return "\n\n".join(parts)
+
+
 def prune_stale_tmp(workspace: str, max_age: int = RELAY_TMP_MAX_AGE,
                     depth: int = 2) -> int:
     """0.1.88：清掉被中断的取/写留下的 *.relaytmp。
@@ -1524,6 +1629,9 @@ class Session:
         return {
             "status": self.status,
             "phase": self.phase,
+            # 0.1.90：状态说 running、进程其实早没了，是「界面卡住必须刷新」的主因。
+            # 前端拿这个字段自愈：连着两轮 not alive 就调 /api/web/recover 收尾。
+            "runnerAlive": self.runner.alive() if self.status in ("running", "approval") else False,
             "conversationId": self.conversation_id,
             "runId": self.run_id,
             "startedAt": self.started_at,
@@ -2244,7 +2352,8 @@ class Session:
         reads = extract_read_paths(text, workspace, require_exists=False)
         writes = extract_write_blocks(text, workspace)
         fetches = extract_fetch_items(text, workspace)
-        if not blocks and not reads and not writes and not fetches:
+        applies = extract_apply_blocks(text)
+        if not blocks and not reads and not writes and not fetches and not applies:
             return
         # 0.1.84：拿不到会话号就不回灌。以前会带着空 cid 发出去，CLI 顺手新开一个
         # 会话，执行结果落到别处，人看到的是「新会话待回填」。
@@ -2259,6 +2368,8 @@ class Session:
             label.append("%d 个写入" % len(writes))
         if fetches:
             label.append("%d 个下载" % len(fetches))
+        if applies:
+            label.append("%d 个改动" % len(applies))
         if blocks:
             label.append("%d 条命令" % len(blocks))
         if reads:
@@ -2266,10 +2377,11 @@ class Session:
         self._add_message("system", "云端思考 · 本机执行：" + " / ".join(label))
         self._save_history()
         threading.Thread(target=self._relay_worker,
-                         args=(blocks, reads, writes, fetches), daemon=True).start()
+                         args=(blocks, reads, writes, fetches, applies), daemon=True).start()
 
     def _relay_worker(self, blocks: List[str], reads: List[str] = None,
-                      writes: List[tuple] = None, fetches: List[tuple] = None) -> None:
+                      writes: List[tuple] = None, fetches: List[tuple] = None,
+                      applies: List[str] = None) -> None:
         time.sleep(0.5)
         workspace = str(self.config.get("workspace") or os.getcwd())
         self.relay_seq = getattr(self, "relay_seq", 0) + 1
@@ -2278,6 +2390,7 @@ class Session:
         # 0.1.86：固定顺序「写 → 执行 → 读」。先落盘，命令才能验证刚写的文件；
         # 最后读，把产出原样送回云端。顺序写在协议里，模型按这个心智组织。
         # 0.1.88：中间插入「取」——下载来的脚本/数据必须赶在这一轮执行之前到位。
+        # 0.1.90：再插「改」——diff 要打在取回的文件上、赶在执行与读之前。
         if writes:
             parts.append("写入结果（工作目录 %s）：\n%s" % (
                 workspace,
@@ -2286,6 +2399,9 @@ class Session:
         if fetches:
             parts.append("下载结果（工作目录 %s）：\n%s" % (
                 workspace, fetch_files(workspace, fetches)))
+        if applies:
+            parts.append("改动结果（工作目录 %s）：\n%s" % (
+                workspace, apply_blocks(workspace, applies)))
         if blocks:
             parts.append("本机执行结果（工作目录 %s）：\n%s" % (
                 workspace, run_blocks(workspace, blocks)))

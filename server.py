@@ -812,6 +812,13 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/web/resume":
             # 0.1.48：手动点「续等」就是手动，别把 payload 当 auto 传进去
             self._json(self.session.resume())
+        elif path == "/api/web/recover":
+            # 0.1.90：状态写着 running/approval、可进程已经不在了 → 当场收尾。
+            # 前端连着两轮看到 runnerAlive=false 时自动调它，不用人刷新页面。
+            cleared = self.session.clear_stale()
+            self._json({"ok": True, "cleared": bool(cleared),
+                        "status": self.session.status,
+                        "runnerAlive": self.session.runner.alive()})
         elif path == "/api/web/config":
             self._json(self._web_config(payload))
         elif path == "/api/web/switch":

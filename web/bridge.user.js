@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version 0.1.89
+// @version 0.1.90
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.89';
+  var SCRIPT_VERSION = '0.1.90';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -245,6 +245,25 @@
 
   var takeoverPending = false;
 
+  // 0.1.90：接管请求打出去之后，如果服务端一直不回（进程卡死 / 连接半开），
+  // 以前这个标志就永远挂着，界面看着像「接管中」其实谁也没接管。
+  // 现在带看门狗：20 秒没结果就放开输入，并明确告诉人可以重发。
+  function setTakeover(value) {
+    takeoverPending = !!value;
+    if (S.takeoverTimer) {
+      clearTimeout(S.takeoverTimer);
+      S.takeoverTimer = 0;
+    }
+    if (!takeoverPending) return;
+    S.takeoverTimer = setTimeout(function () {
+      if (!takeoverPending) return;
+      takeoverPending = false;
+      S.takeoverTimer = 0;
+      toast('接管请求 20 秒没回音，已放开输入（这条可以点「重发」）', 'warn');
+      paint();
+    }, 20000);
+  }
+
   function parseSendBody(body) {
     var out = { text: '', cid: '', needCreate: false, agentMode: 2, modelKey: '', effort: '' };
     try {
@@ -356,14 +375,32 @@
         start: function (c) {
           var enc = new TextEncoder();
           var live = setInterval(function () { c.enqueue(enc.encode(': bridge-alive\n\n')); }, 8000);
-          // 0.1.51：以前写死 10 分钟。timeout 配到 1800 秒时，流先断，页面会以为
-          // 「这轮失败了」并自己重发/刷新状态——agent 长任务就断在半路。
-          // 现在按实际 timeout 再留 60 秒余量，最长 1 小时。
+          var started = Date.now();
+          var sawLive = false;
+          var closed = false;
+          // 0.1.51：按实际 timeout 再留 60 秒余量，最长 1 小时。
           var cap = Math.min(3600000, Math.max(600000, (Number((S.config || {}).timeout) || 600) * 1000 + 60000));
-          setTimeout(function () {
+          // 0.1.90：以前只有这根 cap 定时器，默认 11 分钟才关流。期间官方前端一直
+          // 以为这轮还在生成：输入框不解锁、最后那条回复不落地，人只能刷新页面。
+          // 现在盯本地状态：先见到 running/approval，再落到 settled 就立刻关。
+          function finish(why) {
+            if (closed) return;
+            closed = true;
+            clearInterval(watch);
             clearInterval(live);
             try { c.close(); } catch (e) {}
-          }, cap);
+            try { console.info('[doubao-bridge] stream closed: ' + why); } catch (e) {}
+          }
+          var watch = setInterval(function () {
+            var d = S.data || {};
+            var liveState = d.status === 'running' || d.status === 'approval' || d.status === 'stalled';
+            if (liveState) { sawLive = true; return; }
+            var settled = d.status === 'idle' || d.status === 'done' || d.status === 'error';
+            if (sawLive && settled) { finish('settled'); return; }
+            if (!sawLive && settled && Date.now() - started > 6000) { finish('never-started'); return; }
+            if (Date.now() - started > cap) finish('cap');
+          }, 1000);
+          setTimeout(function () { finish('cap'); }, cap);
           c.enqueue(enc.encode(': bridge\n\n'));
         }
       });
@@ -529,7 +566,7 @@
       else toast('网页选的模型「' + String(p.modelKey).slice(0, 24) + '」本机 CLI 不认，已按浮条上的模型发', 'warn');
     }
 
-    takeoverPending = true;
+    setTakeover(true);
     toast('接管中：' + p.text.slice(0, 30));
     paint();
 
@@ -537,7 +574,7 @@
       payload.intent = intent;
       return postSend(payload);
     }).then(function (r) {
-      takeoverPending = false;
+      setTakeover(false);
       if (!r || !r.ok) {
         failSend((r && (r.error || r.hint)) || '本机没受理', p.text);
         return emptyStream();
@@ -559,7 +596,7 @@
       offerJump(r.conversationId || cid);
       return emptyStream();
     }).catch(function (e) {
-      takeoverPending = false;
+      setTakeover(false);
       if (e && e.rejected) {
         // 0.1.40：被服务端按「来源不明」拒发，原样说清楚，不重试、不换路
         failSend(String(e.message || '服务端拒发'), p.text);
@@ -1976,11 +2013,34 @@
     if (!d) return;
     var settled = d.status === 'idle' || d.status === 'done' || d.status === 'error';
     if (!settled) return;
-    takeoverPending = false;
+    setTakeover(false);
     if (!d.approval) S.shownApproval = '';
     // 「上次失败」的染色只在这条真的还没被处理时才留（5 分钟窗口），
     // 一旦本会话收尾，就不该再挂着一个更早的失败标记。
     S.lastFallback = 0;
+    S.deadTicks = 0;
+  }
+
+  // 0.1.90：状态说 running/approval、可 CLI 进程已经没了——这就是「界面卡住、
+  // 不刷新不恢复」的来源。连着两轮看到 runnerAlive=false 就主动收尾，
+  // 服务端 clear_stale 只动状态、不杀进程，安全。
+  function reconcileTurn(d) {
+    if (!d) return;
+    var live = d.status === 'running' || d.status === 'approval';
+    if (!live) { S.deadTicks = 0; return; }
+    if (d.runnerAlive !== false) { S.deadTicks = 0; return; }
+    S.deadTicks = (S.deadTicks || 0) + 1;
+    if (S.deadTicks < 2) return;
+    var now = Date.now();
+    if (S.recoverAt && now - S.recoverAt < 8000) return;
+    S.recoverAt = now;
+    S.deadTicks = 0;
+    rpc('/api/web/recover', { method: 'POST', body: {} }).then(function (r) {
+      if (r && r.cleared) {
+        toast('上一轮其实已经结束，状态已自动收尾（没杀任何进程）');
+        pollSoon();
+      }
+    }).catch(function () {});
   }
 
   function paint() {
@@ -2063,6 +2123,7 @@
     }
 
     settleLocalResidue(S.data);
+    reconcileTurn(S.data);
 
     var modeBtn = dock.querySelector('[data-act="mode"]');
     if (modeBtn) {

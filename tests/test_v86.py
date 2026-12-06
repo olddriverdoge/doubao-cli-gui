@@ -160,7 +160,7 @@ class ProtocolCase(unittest.TestCase):
         self.assertIn("```write", core.EXEC_RELAY_PROTOCOL)
         self.assertIn("NONCE", core.EXEC_RELAY_PROTOCOL)
         # 0.1.88：顺序中间插了「取」（对象存储短链），断言跟着改
-        self.assertIn("写 → 取 → 执行 → 读", core.EXEC_RELAY_PROTOCOL)
+        self.assertIn("写 → 取 → 改 → 执行 → 读", core.EXEC_RELAY_PROTOCOL)
 
 
 if __name__ == "__main__":

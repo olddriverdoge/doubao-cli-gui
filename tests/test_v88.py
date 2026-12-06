@@ -273,7 +273,7 @@ class RelayFetchCase(unittest.TestCase):
 class ProtocolV88Case(unittest.TestCase):
     def test_fetch_block_documented(self):
         self.assertIn("```fetch", core.EXEC_RELAY_PROTOCOL)
-        self.assertIn("写 → 取 → 执行 → 读", core.EXEC_RELAY_PROTOCOL)
+        self.assertIn("写 → 取 → 改 → 执行 → 读", core.EXEC_RELAY_PROTOCOL)
 
     def test_nonce_example_avoids_random(self):
         self.assertNotIn("$RANDOM", core.EXEC_RELAY_PROTOCOL)

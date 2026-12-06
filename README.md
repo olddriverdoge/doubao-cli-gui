@@ -257,6 +257,48 @@ Tampermonkey → 该脚本 →「检查更新」即可升到当前服务版本�
 0.1.88 的 `fetch` 块。`write` 是整文件覆盖，不支持行内补丁；增量修改先 `read` 全文、
 改完整体 `write` 回去。
 
+## 改文件走 ```apply 块：只传差异，失败不动文件（0.1.90）
+
+真机量出来的：`core.py` 2795 行 / 126 KB，一次 `read` 附件读完没问题，但**整份写回去不行**——
+文件里有 21 处三连续反引号，会把 `write` 块提前终止。带代码围栏的源码，`write` 这条路根本走不通。
+
+0.1.90 补的是差异通道：
+
+````text
+```apply
+--- a/app.py
++++ b/app.py
+@@ -1,2 +1,2 @@
+-value = 1
++value = 2
+ print(value)
+```
+````
+
+- `extract_apply_blocks()`：认 `apply` / `patch` / `diff` 三种标记，按顺序取，含 NUL 的块直接丢。
+- `apply_blocks()`：**先预检后落盘**。有 `.git` 走 `git apply --check` → `git apply`；
+  不是仓库退回 `patch -p1 --batch --forward --dry-run` → 真打。预检失败原样回报 stderr，
+  文件一个字节都不动；中途异常也删临时文件。
+- 顺序变成 **写 → 取 → 改 → 执行 → 读**：diff 要打在取回的文件上、赶在跑测试和读产物之前。
+- 协议补一句：块里不要出现三连续反引号，要整份写含围栏的文件改用 `fetch`。
+
+传输量从此只跟改动大小有关，跟文件多大无关。
+
+## 状态卡住自愈 + SSE 空流按状态关闭（0.1.90）
+
+两个真机上反复出现的症状，根因都在「状态没人收尾」：
+
+1. **界面卡在「接管中」，不刷新不恢复**。快照里 `status` 还是 running/approval，
+   但 CLI 进程早没了。现在快照多一个 `runnerAlive`，前端 `reconcileTurn()` 连着两轮
+   看到 `runnerAlive === false` 就调 `POST /api/web/recover`（内部只做 `clear_stale()`，
+   **不杀任何进程**），收尾后自动重绘。
+2. **官方页面一直显示在生成，最后那条回复不落地**。接管后返回的 SSE 空流以前要等
+   `timeout + 60s`（默认 11 分钟）才关，官方前端就一直以为这轮没结束。现在 `emptyStream()`
+   盯本地状态：先见到 running/approval，再落到 idle/done/error 就**立刻关流**；
+   从没见到 running 也给 6 秒缓冲后关。`cap` 定时器只作兜底。
+3. **接管请求本身挂死**。`setTakeover()` 加了 20 秒看门狗：没回音就放开输入并提示可以重发，
+   不会永远停在「接管中」。
+
 ## 同轮产物的 read 不再静默丢失（0.1.89）
 
 0.1.88 在真机上跑四段验收（`write` + `fetch` + `run` + `read`）时暴露了一个洞：
