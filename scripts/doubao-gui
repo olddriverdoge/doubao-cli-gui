@@ -55,6 +55,12 @@ PY
 
 start() {
   if [ "$(alive)" = "1" ]; then
+    # 0.1.67：端口在听，但扫不到本项目的 server.py —— 多半是上一份残留实例
+    if [ -z "$(server_pids)" ]; then
+      echo "端口 $PORT 已被别的进程占用（不是本目录的服务）。"
+      echo "先 doubao-gui stop 或 doubao-gui restart；仍不行就手动 kill 掉占端口的那个。"
+      return 1
+    fi
     echo "已在运行：$URL"
     hint_inject
     return 0
@@ -290,12 +296,22 @@ service_cmd() {
 
 diag() {
   # 0.1.64：一条命令回答「到底卡在哪」——版本/端口/进程/配置/状态/日志
+  # 0.1.67：端口状态只探一次。之前上下两段各探一次，中间被 stop 打断时
+  # 会出现「端口在听」+「服务没在跑」自相矛盾的输出。
+  ALIVE_AT_START="$(alive)"
   echo "== 环境 =="
   echo "配置目录  $CONF_DIR"
-  echo "配置文件  $([ -f "$CONF_DIR/config.json" ] && echo 有 || echo 无)  端口 $PORT  $( [ "$(alive)" = "1" ] && echo 在听 || echo 没在听 )"
+  echo "配置文件  $([ -f "$CONF_DIR/config.json" ] && echo 有 || echo 无)  端口 $PORT  $( [ "$ALIVE_AT_START" = "1" ] && echo 在听 || echo 没在听 )"
   LISTEN="$(listener_pids)"
   PIDS="$(server_pids)"
-  echo "占端口    ${LISTEN:-无}"
+  # 0.1.67：Android/Termux 上 /proc/net/tcp 可能读不到，此时按 cmdline 推定并标明
+  if [ -n "$LISTEN" ]; then
+    echo "占端口    $LISTEN"
+  elif [ -n "$PIDS" ]; then
+    echo "占端口    （扫不到 socket 归属，按进程推定）$PIDS"
+  else
+    echo "占端口    无"
+  fi
   echo "进程      ${PIDS:-无}  $([ -n "$PIDS" ] && echo "(共 $(echo "$PIDS" | wc -w) 个)")"
   version
   echo
@@ -322,10 +338,15 @@ diag() {
   TOKEN="$(read_token)"
   if [ -z "$TOKEN" ]; then
     echo "读不到 bridge_token（配置被覆盖或还没起过服务）"
-  elif [ "$(alive)" != "1" ]; then
+  elif [ "$ALIVE_AT_START" != "1" ]; then
     echo "服务没在跑，状态读不到；最后 12 行日志："
     tail -n 12 "$LOG_FILE" 2>/dev/null
   else
+    if [ "$(alive)" != "1" ]; then
+      echo "探测时端口在听，取状态时进程已退出（刚被 stop 或崩了）；最后 12 行日志："
+      tail -n 12 "$LOG_FILE" 2>/dev/null
+      return 0
+    fi
     curl -s -m 4 -H "X-Doubao-Bridge: $TOKEN" "$URL/api/web/state" | python3 -c '
 import json, sys
 try:

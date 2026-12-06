@@ -49,6 +49,20 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
+def _read_instances(port: int) -> list:
+    """只读 lock，不登记。0.1.67：用来在 bind 之前判断「端口是被谁占着」。"""
+    lock = os.path.join(core.CONFIG_DIR, "server.lock")
+    try:
+        with open(lock, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    me = os.getpid()
+    return [r for r in data if isinstance(r, dict)
+            and int(r.get("pid") or 0) != me
+            and _pid_alive(int(r.get("pid") or 0))]
+
+
 def _register_instance(port: int) -> list:
     """0.1.36：同一台机器上是不是还跑着别的桥接服务。
 
@@ -1839,6 +1853,27 @@ def serve(host: str, port: int, open_url: bool, bin_override: str = "", bin_args
         core.save_config(config)
 
     global SIBLINGS
+    # 0.1.67：先看兄弟，绑定成功后才把自己写进 lock。
+    # 以前先登记再 bind：端口被占时这个「没起来」的进程也留在 lock 里，
+    # 下次启动的日志就会出现「还有桥接服务在跑 pid=<自己>」，看着像两份互抢。
+    earlier = _read_instances(port)
+    broker = Broker()
+    session = core.Session(config, broker.publish)
+    Handler.session = session
+    Handler.broker = broker
+
+    try:
+        server = ThreadingHTTPServer((host, port), Handler)
+    except OSError as exc:
+        sys.stderr.write(f"端口 {port} 起不来：{exc}\n")
+        if earlier:
+            sys.stderr.write(
+                "占着这个端口的是已有实例 pid=%s，先 doubao-gui stop 再起。\n"
+                % ",".join(str(r.get("pid")) for r in earlier)
+            )
+        else:
+            sys.stderr.write(f"换个端口：--port {port + 1}\n")
+        return 1
     SIBLINGS = _register_instance(port)
     atexit.register(_unregister_instance)
     if SIBLINGS:
@@ -1848,17 +1883,6 @@ def serve(host: str, port: int, open_url: bool, bin_override: str = "", bin_args
             % (",".join(str(r.get("pid")) for r in SIBLINGS),
                ",".join(str(r.get("port")) for r in SIBLINGS))
         )
-
-    broker = Broker()
-    session = core.Session(config, broker.publish)
-    Handler.session = session
-    Handler.broker = broker
-
-    try:
-        server = ThreadingHTTPServer((host, port), Handler)
-    except OSError as exc:
-        sys.stderr.write(f"端口 {port} 起不来：{exc}\n换个端口：--port {port + 1}\n")
-        return 1
     server.daemon_threads = True
 
     if restore:
