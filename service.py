@@ -99,11 +99,31 @@ nohup {python} {app}/server.py --port {port} >> "{log}" 2>&1 &
 
 def generic_script_text(app_dir: str, python: str, port: int, log_path: str) -> str:
     return """#!/usr/bin/env bash
-# 没有 systemd / termux-services 时的兜底：setsid + nohup，终端关掉也不退
+# 没有 systemd / termux-services 时的兜底：setsid + nohup，终端关掉也不退。
+# 0.1.58：可以安全地放进 ~/.bashrc —— 端口已经有人监听就直接退出，不会起第二份。
 set -u
+PORT="${{DOUBAO_GUI_PORT:-{port}}}"
 mkdir -p "$(dirname "{log}")"
+
+alive() {{
+  {python} - "$PORT" <<'PY' 2>/dev/null
+import socket, sys
+s = socket.socket(); s.settimeout(0.6)
+try:
+    s.connect(("127.0.0.1", int(sys.argv[1]))); print(1)
+except Exception:
+    print(0)
+finally:
+    s.close()
+PY
+}}
+
+if [ "$(alive)" = "1" ]; then
+  exit 0
+fi
+
 if command -v termux-wake-lock >/dev/null 2>&1; then termux-wake-lock 2>/dev/null || true; fi
-exec setsid {python} {app}/server.py --port {port} >> "{log}" 2>&1 < /dev/null
+exec setsid {python} {app}/server.py --port "$PORT" >> "{log}" 2>&1 < /dev/null
 """.format(app=app_dir, python=python, port=int(port), log=log_path)
 
 
@@ -181,13 +201,15 @@ def install(kind: str, app_dir: str, port: int, home: str = "", prefix: str = ""
             'pgrep -f "runsvdir %s" >/dev/null || nohup runsvdir %s >/dev/null 2>&1 &' % (service_dir, service_dir),
             "SVDIR=%s sv up doubao-gui" % service_dir,
             "SVDIR=%s sv status doubao-gui" % service_dir,
-            "不想用 sv：bash %s  # setsid 兜底，不依赖 runsvdir" % target["generic"],
+            "不想用 sv：bash %s  # setsid 兜底，不依赖 runsvdir（重复执行是安全的）" % target["generic"],
             "装 Termux:Boot 后，开机脚本已放到 ~/.termux/boot/（记得在系统里打开 Termux:Boot 一次）",
         ]
     else:
         written.append(_write(target["generic"], generic_script_text(app_dir, python, port, log_path)))
         hints += [
             "直接运行：bash %s" % target["generic"],
+            "每次开终端自启：往 ~/.bashrc 加一行  pgrep -f 'server.py --port %d' >/dev/null || nohup bash %s >/dev/null 2>&1 &"
+            % (int(port), target["generic"]),
             "要开机自启：crontab -e 加一行  @reboot %s" % target["generic"],
         ]
     return {"ok": True, "kind": kind, "files": written, "hints": hints}

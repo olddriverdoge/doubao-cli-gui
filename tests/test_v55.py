@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.57：把 GUI + 本地 CLI 注册成常驻服务，重启后能接回没跑完的那一轮。"""
+"""0.1.58：把 GUI + 本地 CLI 注册成常驻服务，重启后能接回没跑完的那一轮。"""
 import io
 import json
 import os
@@ -33,7 +33,7 @@ class UnitCase(unittest.TestCase):
         boot = service.termux_boot_text("/data/app", "/usr/bin/python3", 8989, "/tmp/s.log")
         self.assertIn("sv up doubao-gui", boot)
         self.assertIn("nohup", boot)
-        # 0.1.57：runsvdir 没起时 sv 只会报 supervise/ok 不存在，开机脚本要先拉起它
+        # 0.1.58：runsvdir 没起时 sv 只会报 supervise/ok 不存在，开机脚本要先拉起它
         self.assertIn("runsvdir", boot)
         self.assertIn('pgrep -f "runsvdir $SVDIR"', boot)
 
@@ -47,7 +47,11 @@ class UnitCase(unittest.TestCase):
     def test_generic_script_detaches(self) -> None:
         text = service.generic_script_text("/opt/app", "/usr/bin/python3", 8989, "/tmp/s.log")
         self.assertIn("setsid", text)
-        self.assertIn("server.py --port 8989", text)
+        self.assertIn('server.py --port "$PORT"', text)
+        self.assertIn("8989", text)
+        # 0.1.58：重复执行是安全的，端口活着就直接退出
+        self.assertIn('if [ "$(alive)" = "1" ]', text)
+        self.assertIn("exit 0", text)
 
 
 class InstallCase(unittest.TestCase):
@@ -74,7 +78,7 @@ class InstallCase(unittest.TestCase):
             self.assertTrue(os.path.isfile(path), path)
             self.assertTrue(os.stat(path).st_mode & stat.S_IXUSR, path)
         self.assertTrue(os.path.isfile(os.path.join(home, ".termux", "boot", "doubao-gui.sh")))
-        # 0.1.57：run 脚本必须在 $PREFIX/var/service，不能在 $HOME/var/service
+        # 0.1.58：run 脚本必须在 $PREFIX/var/service，不能在 $HOME/var/service
         run = os.path.join(prefix, "var", "service", "doubao-gui", "run")
         self.assertIn(run, result["files"])
         self.assertFalse(os.path.exists(os.path.join(home, "var", "service", "doubao-gui", "run")))
@@ -110,6 +114,7 @@ class InstallCase(unittest.TestCase):
         path = os.path.join(home, ".config", "doubao-cli-gui", "service.sh")
         self.assertIn(path, result["files"])
         self.assertIn("setsid", io.open(path, encoding="utf-8").read())
+        self.assertTrue(any(".bashrc" in hint for hint in result["hints"]))
 
     def test_detect_termux(self) -> None:
         self.assertEqual(service.detect_kind(environ={}, prefix="/data/data/com.termux/files/usr"),

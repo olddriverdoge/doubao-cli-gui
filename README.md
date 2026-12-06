@@ -150,6 +150,24 @@ Available models: 自动, 豆包 2.1 Lite, …, DeepSeek V4.1 Flash, …
 
 **云端通讯不动**：不满足接管条件（无手势 / 探针模式 / 桥接离线）时，`fetch` 原样 `rawFetch.apply(...)` 放行给官方；我们只旁观、不改写响应，也不消费原始流（`res.clone()` 读副本）。
 
+## service.sh 会不会“每次开 Termux 自动起”（0.1.58）
+
+不会——它只是一条启动命令。三种“自动”要分开看：
+
+| 场景 | 行为 |
+| --- | --- |
+| 关掉当前终端 / 切到别的 App | **继续跑**（setsid，脱离终端） |
+| 新开一个 Termux 会话 | **不会自动起**，要加一行 `~/.bashrc` 或依赖 termux-services |
+| 手机重启 | 只有装了 **Termux:Boot** 并在系统里打开过一次，`~/.termux/boot/doubao-gui.sh` 才会执行 |
+
+要“每次开 Termux 自动起”，往 `~/.bashrc` 加：
+
+```bash
+pgrep -f 'server.py --port 8989' >/dev/null || nohup bash ~/.config/doubao-cli-gui/service.sh >/dev/null 2>&1 &
+```
+
+0.1.58 起 `service.sh` 自己也是幂等的：先探 8989，已经有人监听就直接 `exit 0`，不会起第二份、也不会在日志里刷端口占用。
+
 ## `supervise/ok: file does not exist` 是什么意思（0.1.57）
 
 `sv` 只是「给 runsv 发命令」的客户端，`runsvdir` 才是真正的监管进程。目录里没有 `runsvdir` 管着的时候，`runsvdir` 不会创建 `supervise/`，`sv up` 就只能报 `unable to open supervise/ok: file does not exist`——不是 run 脚本没写对，是**没人在监管**。

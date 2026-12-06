@@ -40,9 +40,9 @@ class ModelFlagCase(unittest.TestCase):
         return self.session.runner._model_flags()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.57")
+        self.assertEqual(core.VERSION, "0.1.58")
         js = open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
-        self.assertIn("var SCRIPT_VERSION = '0.1.57';", js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.58';", js)
 
     def test_internal_slug_never_becomes_model_flag(self) -> None:
         # 正是把上一轮搞成 unknown model 的那个值
