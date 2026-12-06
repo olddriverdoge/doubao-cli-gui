@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.80"
+VERSION = "0.1.81"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -1472,6 +1472,10 @@ class Session:
         self.turn_allow_all = False
         self.approval_count = 0
         self.cancelled_run = ""
+        # 0.1.81：新一轮开始必须清掉上一轮的 runId。上一轮收尾后 run_id 还停在旧值，
+        # 新一轮 _poll_live()/stop() 会拿旧 runId 问云端，报「not in available
+        # conversation history」，页面就永远看不到实时进度、停止也停不对 run。
+        self.run_id = ""
         self.trace = None
         self._trace_key = ""
         self.live = {}
