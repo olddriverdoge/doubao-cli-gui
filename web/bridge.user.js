@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.75
+// @version      0.1.76
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.75';
+  var SCRIPT_VERSION = '0.1.76';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -1924,6 +1924,7 @@
           : (net.error || ('没连上 ' + BASE.replace('http://', '')));
       } else {
         var parts = ['CLI ' + (d && d.version ? d.version : '?')];
+        if (S.scriptStale) parts.push('脚本旧 ' + SCRIPT_VERSION + '→' + (S.serverVersion || '?'));
         parts.push(net.latency + 'ms');
         if (d && d.profile) parts.push(d.profile);
         if (d) {
@@ -2133,7 +2134,14 @@
     // 卡住提示
     var warn = dock.querySelector('.dbg-warn');
     if (warn) {
-      if (d && d.siblings && d.siblings.length) {
+      if (S.scriptStale) {
+        // 0.1.76：优先级最高——脚本旧，别的提示先让路
+        warn.style.display = 'block';
+        warn.style.background = 'rgba(209,36,47,.16)';
+        warn.style.color = '#ffb4b4';
+        warn.textContent = '注入的脚本还是 v' + SCRIPT_VERSION + '，服务已是 v' + (S.serverVersion || '?')
+          + '：请更新用户脚本（Tampermonkey 检查更新，或重装 /api/web/userscript）。刷新豆包页面并重新注入一次，否则界面还是旧版（没有静默秒数、第 N 次审批等新显示）。';
+      } else if (d && d.siblings && d.siblings.length) {
         // 0.1.36：同一台机器两个桥接服务，是「两个会话同时在动」的真凶之一
         var pids = d.siblings.map(function (s) { return s.pid; }).join(', ');
         warn.style.display = 'block';
@@ -2311,14 +2319,14 @@
         S.offline = false;
         S.offlineSince = 0;
         toast('本地桥接已连上，接管输入框');
-        // 0.1.62：脚本落后时，很多「怎么没反应」都是这个原因，先说清楚
-        var serverVer = String((S.data && S.data.version) || '');
-        if (serverVer && SCRIPT_VERSION && serverVer !== SCRIPT_VERSION && !S.verWarned) {
-          S.verWarned = true;
-          toast('脚本 ' + SCRIPT_VERSION + ' ≠ 服务 ' + serverVer + '：请更新用户脚本（Tampermonkey 检查更新，或重装 /api/web/userscript）', 'warn');
-        }
         dockGeometry();
       }
+      // 0.1.76：每次轮询都比对脚本与服务版本。旧版脚本挂着不刷新时，
+      // 界面会一直是旧行为（如「上次失败」挂 5 分钟），浮条上直接常驻提示。
+      var serverVer = String((S.data && S.data.version) || '');
+      S.serverVersion = serverVer;
+      S.scriptStale = !!(serverVer && SCRIPT_VERSION && serverVer !== SCRIPT_VERSION);
+      if (S.scriptStale) S.verWarned = true;
     }).catch(function (err) {
       S.data = null;
       var status = err && err.status;

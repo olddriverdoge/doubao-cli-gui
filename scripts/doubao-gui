@@ -311,6 +311,58 @@ probe() {
   python3 scripts/live_probe.py "$@"
 }
 
+state_dump() {
+  # 0.1.76：真机排查一条命令：status / phase / runId / 审批 / 动作 / 审计 / 静默秒数。
+  cd "$APP_DIR" || return 1
+  python3 - "$PORT" <<'STATE_PY_EOF'
+import json
+import sys
+import urllib.request
+
+port = sys.argv[1]
+try:
+    import core
+    token = str((core.load_config() or {}).get("bridge_token") or "")
+except Exception:
+    token = ""
+if not token:
+    print("读不到 bridge_token（先 doubao-gui start 一次）")
+    sys.exit(1)
+req = urllib.request.Request(
+    "http://127.0.0.1:%s/api/web/state" % port,
+    headers={"X-Doubao-Bridge": token},
+)
+try:
+    data = json.load(urllib.request.urlopen(req, timeout=5))["data"]
+except Exception as exc:
+    print("state 拉取失败：%s" % exc)
+    sys.exit(1)
+print("status     %s" % data.get("status"))
+print("phase      %s" % data.get("phase"))
+print("runId      %s" % data.get("runId"))
+print("approval   %s" % ((data.get("approval") or {}).get("operation") or "-"))
+print("approvalN  %s    idleFor %ss    timeoutEff %s" % (
+    data.get("approvalCount"), data.get("idleFor"), data.get("timeoutEffective")))
+print("autoIntern %s    canResume %s" % (
+    data.get("autoApproveInternal"), data.get("canResume")))
+if data.get("lastError"):
+    print("lastError  %s" % str(data["lastError"].get("text") or "")[:200])
+acts = data.get("actions") or []
+if acts:
+    print("actions")
+    for a in acts[-10:]:
+        print("   %s  %s" % (a.get("at"), a.get("action")))
+audit = data.get("sendAudit") or []
+if audit:
+    print("sendAudit")
+    for a in audit[-10:]:
+        print("   %s  %-9s %-14s %s" % (a.get("at"), a.get("status"), a.get("reason"), (a.get("head") or "")[:20]))
+print("logs tail")
+for line in (data.get("logs") or [])[-8:]:
+    print("   %s" % str(line)[:150])
+STATE_PY_EOF
+}
+
 diag() {
   # 0.1.64：一条命令回答「到底卡在哪」——版本/端口/进程/配置/状态/日志
   # 0.1.67：端口状态只探一次。之前上下两段各探一次，中间被 stop 打断时
@@ -455,6 +507,9 @@ case "${1:-start}" in
   diag|doctor)
     diag
     ;;
+  state)
+    state_dump
+    ;;
   probe)
     shift
     probe "$@"
@@ -481,6 +536,7 @@ case "${1:-start}" in
     echo "用法：doubao-gui [start|stop|restart|status|version|cfg|bridge|serve|open|logs|run]"
     echo "      doubao-gui install-service|uninstall-service|service-status   # 常驻服务"
     echo "      doubao-gui diag                                               # 卡住时先跑这个"
+    echo "      doubao-gui state                                              # 一条命令看全量状态"
     echo "      doubao-gui probe [--send 文本] [--timeout 秒]                 # 真机全链路实测"
     exit 2
     ;;
