@@ -386,8 +386,13 @@ class Handler(BaseHTTPRequestHandler):
         """只有 /api/web/* 开放跨域：网页脚本在 doubao.com 上直连本机 8989。"""
         if not urlparse(self.path).path.startswith("/api/web/"):
             return
-        origin = self.headers.get("Origin") or "*"
-        self.send_header("Access-Control-Allow-Origin", origin)
+        origin = self.headers.get("Origin") or ""
+        if origin and not self._cors_origin_allowed(origin):
+            # 0.1.78：不是豆包页面 / 本机管理页的跨域请求，不发任何 CORS 头，
+            # 浏览器会直接拦掉读取。以前回显任意 Origin，等于任何网站都能
+            # 对 127.0.0.1:8989 发起跨域调用（token 还在，但防一层总比不防强）。
+            return
+        self.send_header("Access-Control-Allow-Origin", origin or "*")
         self.send_header("Access-Control-Allow-Headers",
                          "Content-Type, X-Doubao-Bridge, X-Doubao-Bridge-Source, X-Doubao-Bridge-Inst, "
                          "X-Doubao-Bridge-Ver")
@@ -397,6 +402,21 @@ class Handler(BaseHTTPRequestHandler):
         # 公网 https 页面访问 127.0.0.1 属于 Private Network Access，
         # Chrome 要求预检显式放行，否则脚本连不上本机。
         self.send_header("Access-Control-Allow-Private-Network", "true")
+
+    @staticmethod
+    def _cors_origin_allowed(origin: str) -> bool:
+        """只给豆包页面和本机管理页开跨域。
+
+        注意 .doubao.com 的后缀判断会自然排除 doubao.com.evil.com 这类
+        反向拼缀的伪域。
+        """
+        try:
+            host = (urlparse(origin).hostname or "").lower()
+        except Exception:
+            return False
+        if host in ("127.0.0.1", "localhost", "::1"):
+            return True
+        return host == "doubao.com" or host.endswith(".doubao.com")
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
