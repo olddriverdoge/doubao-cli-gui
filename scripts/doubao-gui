@@ -343,6 +343,12 @@ print("runId      %s" % data.get("runId"))
 print("approval   %s" % ((data.get("approval") or {}).get("operation") or "-"))
 print("approvalN  %s    idleFor %ss    timeoutEff %s" % (
     data.get("approvalCount"), data.get("idleFor"), data.get("timeoutEffective")))
+# 0.1.96：跑在哪必须一眼看到。本机 runtime 每步约 57 秒、单请求 60 秒超时，
+# 是「莫名 abort / 云端查不到 run」的常见来源；以前 state 不打印，排查全靠猜。
+print("runtime    %s    relay %s    回灌 %s/%s" % (
+    data.get("runtime") or "-",
+    "on" if data.get("execRelay") else "off",
+    data.get("relayCount") or 0, data.get("relayLimit") or 12))
 print("autoIntern %s    canResume %s" % (
     data.get("autoApproveInternal"), data.get("canResume")))
 if data.get("lastError"):

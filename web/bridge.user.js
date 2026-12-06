@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version 0.1.94
+// @version 0.1.96
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.94';
+  var SCRIPT_VERSION = '0.1.96';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -750,6 +750,7 @@
     workspace: '工作区：CLI 执行命令时的当前目录。agent 读写文件、跑命令的相对路径都以它为根。留空 = 用服务启动时的目录。',
     timeout: '超时(秒)：每一轮 sessions send --wait 最多等多久。超时会标成“断线/卡住”，可以点“续等”接着盯，不会自动重发消息。',
     relay_limit: '回灌轮次：一条用户消息最多让本机执行几轮（本机执行 → 结果回灌 → 云端继续）。默认 12，真实项目可调到 30–50。到上限会明确提示；剩两轮也会提前提醒。',
+    exec_relay: '执行模式：本机 runtime = 工具在手机本地逐步跑，实测每步约 57 秒，且单个请求 60 秒无响应就会被 CLI 中止（报 aborted due to timeout）。云端思考 + 本机执行 = 模型在云端推理，只把命令回灌给本机跑，每步约 12 秒，长任务明显更快。',
     project: '项目：传给 CLI 的 --project，让 agent 在指定项目的上下文/规则里工作。留空 = 不指定。',
     mcp: 'MCP：逗号分隔的 MCP 服务名，开启后 agent 可以调用这些外部工具（本机命令、数据库等）。留空 = 不接 MCP。',
     attach: '附件：本机绝对路径，逗号分隔。发送时作为附件交给 CLI。目前只认路径，不支持在页面里上传文件。',
@@ -1094,6 +1095,7 @@
       '<div class="dbg-drawer">',
         '<div class="dbg-row"><span>工作区<b class="dbg-help" data-help="workspace" title="工作区：CLI 执行命令的当前目录">?</b></span><input type="text" data-k="workspace" placeholder="留空 = 启动目录"></div>',
         '<div class="dbg-row"><span>超时(秒)<b class="dbg-help" data-help="timeout" title="超时：每一轮最多等多久">?</b></span><input type="number" data-k="timeout" min="30" max="3600" step="30"></div>',
+        '<div class="dbg-row"><span>执行模式<b class="dbg-help" data-help="exec_relay" title="执行模式：本机 runtime 每步约 57 秒且容易 60 秒超时；云端执行由模型思考、命令回灌给本机跑，快很多。">?</b></span><select data-k="exec_relay"><option value="0">本机 runtime（慢 · 易超时）</option><option value="1">云端思考 + 本机执行（快）</option></select></div>',
         // 0.1.93：回灌轮次上限。真实项目一轮改十几处很正常，12 会在半路停住；
         // 这里直接改，不用 SSH 回去动 config.json。
         '<div class="dbg-row"><span>回灌轮次<b class="dbg-help" data-help="relay_limit" title="回灌轮次：一条消息最多让本机执行几轮（1–200）。到上限会明确提示，不会静默停。">?</b></span><input type="number" data-k="relay_limit" min="1" max="200" step="1"></div>',
@@ -1332,6 +1334,7 @@
       }
       var value = ev.target.value;
       if (key === 'skills' || key === 'enterprise' || key === 'answer_via_send') value = value === '1';
+      if (key === 'exec_relay') value = value === '1';
       if (key === 'timeout') value = parseInt(value, 10) || 600;
       if (key === 'relay_limit') value = parseInt(value, 10) || 12;
       if (key === 'mcp') value = String(value).split(',').map(function (s) { return s.trim(); }).filter(Boolean);
@@ -2107,6 +2110,8 @@
         if (S.scriptStale) parts.push('脚本旧 ' + SCRIPT_VERSION + '→' + (S.serverVersion || '?'));
         parts.push(net.latency + 'ms');
         if (d && d.profile) parts.push(d.profile);
+        // 0.1.95：跑在哪必须一眼看到——本机 runtime 是「慢 + 60 秒超时」的主要来源
+        if (d && d.runtime) parts.push(d.runtime === 'cloud' ? '云端' : '本机');
         if (d) {
           if (d.status === 'running' || d.status === 'approval' || d.status === 'stalled') {
             parts.push((d.phase || d.status) + (d.elapsed ? ' ' + d.elapsed + 's' : ''));
@@ -2243,6 +2248,7 @@
     fill('workspace', cfg.workspace || '');
     fill('timeout', cfg.timeout || 600);
     fill('relay_limit', cfg.relayLimit || 12);
+    fill('exec_relay', cfg.execRelay ? '1' : '0');
     fill('project', cfg.project || '');
     fill('mcp', (cfg.mcp || []).join(','));
     fill('attach', (cfg.attach || []).join(','));

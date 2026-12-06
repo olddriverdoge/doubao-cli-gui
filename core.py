@@ -34,7 +34,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.94"
+VERSION = "0.1.96"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -2722,6 +2722,12 @@ class Session:
                 message = "CLI 超时（--timeout 到点）。" + (
                     cloud_hint or
                     "先点「续等」用同一 runId 接回来（不要重发）；如果续等回来是 cancelled，再重发。")
+                # 0.1.95：本机 runtime 每步约 57 秒、单请求 60 秒无响应就被 CLI 中止，
+                # 这是「莫名失败、云端还查不到 run」的常见来源，必须直接说破。
+                if not self._exec_relay() and str(self.config.get("runtime") or "local") != "cloud":
+                    message += ("\n当前是「本机 runtime」（每步约 57 秒，单请求 60 秒超时）。"
+                                "在浮条「更多 → 执行模式」切到「云端思考 + 本机执行」会快很多，"
+                                "也会产生云端 run，续等才有意义。")
             if recoverable and self.conversation_id and self.run_id and self.auto_resume < AUTO_RESUME_LIMIT:
                 self._schedule_auto_resume(message)
             elif recoverable and self.conversation_id and self.run_id:

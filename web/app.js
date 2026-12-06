@@ -770,6 +770,16 @@
       relayLimit.value = String(config.relayLimit || 12);
       body.appendChild(field("回灌轮次上限", relayLimit));
 
+      // 0.1.95：执行模式。本机 runtime 每步约 57 秒、请求 60 秒超时；
+      // 云端执行由模型思考、命令回灌本机，快很多。以前只有配置文件能改。
+      const runtimeSel = document.createElement("select");
+      [["0", "本机 runtime（慢 · 易超时）"], ["1", "云端思考 + 本机执行（快）"]].forEach(([value, label]) => {
+        const option = new Option(label, value);
+        if ((config.execRelay ? "1" : "0") === value) option.selected = true;
+        runtimeSel.appendChild(option);
+      });
+      body.appendChild(field("执行模式", runtimeSel));
+
       const skills = document.createElement("input");
       skills.type = "checkbox";
       skills.checked = config.skills !== false;
@@ -848,6 +858,7 @@
           reasoning: reasoning.value,
           timeout: Number(timeout.value) || 600,
           relay_limit: Number(relayLimit.value) || 12,
+          exec_relay: runtimeSel.value === "1",
           skills: skills.checked,
           enterprise: enterprise.checked,
           project: project.value,
