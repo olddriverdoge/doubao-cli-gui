@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.72
+// @version      0.1.73
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.72';
+  var SCRIPT_VERSION = '0.1.73';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -547,6 +547,9 @@
       }
       S.lastError = '';
       S.lastText = '';
+      // 0.1.73：这一条已经交给本地了，「上次失败」的染色就该撤掉。
+      // 之前它挂满 5 分钟，看着像当前这一轮也失败了。
+      S.lastFallback = 0;
       toast('已交给本地 CLI：run ' + (r.runId || '-'));
       paint();
       offerJump(r.conversationId || cid);
@@ -675,6 +678,7 @@
     models: [],
     sessions: [],
     drawer: false,
+    logsOpen: false,   // 0.1.73：实时输出面板展开状态
     modelMenuOpen: false,
     collapsed: false,
     fresh: get(K.fresh, '0') === '1',
@@ -811,7 +815,8 @@
     'border-radius:8px;background:transparent;color:inherit;font:12px/1.4 inherit;padding:5px 8px;outline:0}',
     '#dbg-dock .dbg-row select{flex:1;min-width:0;border:1px solid rgba(128,128,128,.3);border-radius:8px;background:transparent;',
     'color:inherit;font:12px/1.4 inherit;padding:5px 6px;outline:0}',
-    '#dbg-dock .dbg-logs{margin-top:6px;max-height:84px;overflow:auto;font:11px/1.5 ui-monospace,Consolas,monospace;opacity:.6;white-space:pre-wrap}',
+    '#dbg-dock .dbg-logs{margin-top:6px;max-height:84px;overflow:auto;font:11px/1.5 ui-monospace,Consolas,monospace;opacity:.6;white-space:pre-wrap;cursor:pointer}',
+    '#dbg-dock .dbg-logs.open{max-height:38vh;opacity:.9}',
     '#dbg-dock .dbg-approve{margin-top:8px;padding:8px;border-radius:10px;background:rgba(191,135,0,.16);font-size:12px}',
     '#dbg-dock .dbg-approve .dbg-ask{opacity:.85;margin-bottom:6px;word-break:break-all}',
     '#dbg-dock .dbg-approve button{margin-right:6px;padding:4px 10px;border-radius:8px;border:0;font-size:12px;cursor:pointer;color:#fff}',
@@ -1075,6 +1080,18 @@
     ensureApprovalModal();
     ensureInputModal();
     wireDrag();
+
+    // 0.1.73：日志面板点一下展开/收起。展开时最多 40 行、带时分秒，
+    // 一眼能看出「上一行是几秒前」还是「已经两分钟没动静」。
+    var logsEl = dock.querySelector('.dbg-logs');
+    if (logsEl) {
+      logsEl.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        S.logsOpen = !S.logsOpen;
+        logsEl.classList.toggle('open', S.logsOpen);
+        paint();
+      });
+    }
     if (S.pos) { S.collapsed = false; dock.classList.remove('collapsed'); }
 
     var ta = dock.querySelector('.dbg-input');
@@ -1907,6 +1924,11 @@
         if (d) {
           if (d.status === 'running' || d.status === 'approval' || d.status === 'stalled') {
             parts.push((d.phase || d.status) + (d.elapsed ? ' ' + d.elapsed + 's' : ''));
+            // 0.1.73：没有新输出多久了。审批在等人点，静默是正常的；执行中静默才是可疑。
+            if (typeof d.idleFor === 'number' && d.idleFor > 0) {
+              var quiet = d.idleFor >= 60 ? ('静默 ' + d.idleFor + 's ⚠') : ('静默 ' + d.idleFor + 's');
+              if (d.status !== 'approval') parts.push(quiet);
+            }
           } else {
             parts.push('空闲');
           }
@@ -2037,10 +2059,24 @@
     var ent = dock.querySelector('[data-k="enterprise"]');
     if (ent) ent.value = cfg.enterprise ? '1' : '0';
 
-    // 日志
+    // 日志（0.1.73：带时间戳、点一下展开/收起，不用再猜「卡住还是还在跑」）
     var logs = dock.querySelector('.dbg-logs');
     if (logs && d && d.logs) {
-      logs.textContent = d.logs.slice(-8).join('\n').slice(-800);
+      var ts = d.logTs || [];
+      var total = d.logs.length;
+      var tailN = S.logsOpen ? 40 : 10;
+      var rows = d.logs.slice(-tailN).map(function (line, i) {
+        var at = ts[ts.length - Math.min(tailN, total) + i];
+        var stamp = at ? new Date(at * 1000).toTimeString().slice(0, 8) + '  ' : '';
+        return stamp + String(line).slice(0, 300);
+      });
+      var body = rows.join('\n');
+      var head = d.status === 'approval'
+        ? ('等你点审批 · 第 ' + (d.approvalCount || 1) + ' 次 · 静默 ' + (d.idleFor || 0) + 's（正常）')
+        : (total ? ('最近输出 ' + total + ' 行' + (d.idleFor ? ' · ' + d.idleFor + 's 前有输出' : '')) : '暂无输出');
+      logs.textContent = head + '\n' + body;
+      logs.classList.toggle('open', !!S.logsOpen);
+      logs.title = S.logsOpen ? '点一下收起' : '点一下展开最近 40 行';
     }
 
     // 审批

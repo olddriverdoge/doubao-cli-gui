@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.72"
+VERSION = "0.1.73"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -1054,6 +1054,10 @@ class Session:
         self.trace: Optional[dict] = None
         self._trace_key = ""
         self.logs: List[str] = []
+        # 0.1.73：每行输出的时间戳 + 最后一次有输出的时刻。
+        # 真机上「卡住还是还在想」全靠人猜，就是因为没有这两个数。
+        self.log_ts: List[float] = []
+        self.last_output_at = 0.0
         self.log_seq = 0
         self._load_history()
         threading.Thread(target=self._ticker, daemon=True).start()
@@ -1106,7 +1110,13 @@ class Session:
             "stalled": self.stalled,
             "trace": self.trace,
             "logs": self.logs[-200:],
+            "logTs": [int(t) for t in self.log_ts[-200:]],
             "logSeq": self.log_seq,
+            # 0.1.73：最后一次有输出的时间差。超过 60 秒还挂着 running/approval，
+            # 页面就标「静默 N 秒」，人一眼能分清「还在想」和「已经死了」。
+            "lastOutput": self.logs[-1] if self.logs else "",
+            "idleFor": int(time.time() - (self.last_output_at or self.started_at or time.time()))
+            if self.status in ("running", "approval") else 0,
             "messages": self.messages,
             "version": VERSION,
             "config": {
@@ -1405,6 +1415,8 @@ class Session:
         self.trace = None
         self._trace_key = ""
         self.logs = []
+        self.log_ts = []
+        self.last_output_at = time.time()
         self.log_seq = 0
         self._add_message("user", text)
         self.status = "running"
@@ -1592,7 +1604,10 @@ class Session:
             text = str((payload or {}).get("text") or "") if isinstance(payload, dict) else ""
             if text:
                 self.logs.append(text)
+                self.log_ts.append(time.time())
+                self.last_output_at = time.time()
                 self.logs = self.logs[-400:]
+                self.log_ts = self.log_ts[-400:]
                 self.log_seq += 1
                 self.emit({"type": "log", "data": {"seq": self.log_seq, "text": text}})
             return
@@ -2063,6 +2078,7 @@ class Session:
         self.stalled = False
         self.pending = None
         self.started_at = time.time()
+        self.last_output_at = time.time()
         self.emit(self._status_event())
         turn = self.runner.start(argv, "wait")
         if turn is None:
