@@ -21,17 +21,20 @@ import json
 import os
 import queue
 import re
+import shlex
 import shutil
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.86"
+VERSION = "0.1.88"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -105,6 +108,9 @@ DEFAULT_CONFIG = {
     "expect_json": False,
     "reply_schema": "",
     "attach": [],
+    # 0.1.88：```write 块默认给正文补收尾换行，让 lines 跟 wc -l 对得上。
+    # 要逐字节还原「结尾不带换行」的文件，把它关掉。
+    "write_trailing_newline": True,
     # 0.1.12：过程面板
     "show_trace": True,
 }
@@ -143,18 +149,35 @@ WRITE_BLOCK_RE = re.compile(r"```(?:write|create)[ \t]*\r?\n(.*?)```", re.S)
 MAX_WRITE_FILES = 8
 MAX_WRITE_BYTES = 100 * 1024 * 1024             # 与 read 上限对齐，防误传超大正文
 
+# 0.1.88：大文件不再塞消息正文。
+# 云端把文件放进平台对象存储，消息里只留短链（aka.doubaocdn.com/s/xxx，匿名可下、
+# 实测 7 天有效），桥接按链取回、算 sha1、原子落盘。二进制、带代码围栏的正文、
+# 几 MB 的压缩包都走这条，回灌消息体积恒定，不会越聊越胖。
+FETCH_BLOCK_RE = re.compile(r"```(?:fetch|download)[ \t]*\r?\n(.*?)```", re.S)
+MAX_FETCH_FILES = 8
+MAX_FETCH_BYTES = 100 * 1024 * 1024             # 与 read/write 对齐
+FETCH_TIMEOUT = 60                              # 单个链接的下载超时（秒）
+FETCH_CHUNK = 256 * 1024                        # 边下边算 sha1，不整包进内存
+# 0.1.88：write / fetch 的中间文件统一后缀。以前用 path + ".tmp"，跟用户自己的
+# *.tmp 混在一起，收尾清理时不敢动，就只能一直留残渣。
+RELAY_TMP_SUFFIX = ".relaytmp"
+RELAY_TMP_MAX_AGE = 6 * 3600                    # 超过 6 小时的残渣才清，避开并发写
+
 EXEC_RELAY_PROTOCOL = (
     "【本机执行协议】你在云端，无法直接访问用户机器。用代码块提要求，一次只用一种，"
     "不要解释、不要假装看到输出。run 块第一行请带唯一 NONCE（如 "
-    "echo NONCE=$RANDOM-$(date +%s)），用于识别是不是旧结果。\n"
+    "echo NONCE=$$-$(date +%s)，`$$` 在 sh 里一定有值），用于识别是不是旧结果。\n"
     "1) 要执行命令：\n"
     "```run\n<命令>\n```\n"
     "2) 要读文件全文（走原生附件上传，一次最多 8 个）：\n"
     "```read\n<路径：相对 workspace 或绝对，一行一个>\n```\n"
     "3) 要写文件（第一行是目标路径，之后是完整内容，一次最多 8 个，写完回 sha1）：\n"
     "```write\n<路径>\n<内容>\n```\n"
-    "系统会在用户机器上按「写 → 执行 → 读」的顺序真实落盘 / 跑命令 / 上传附件，"
-    "结果作为下一条消息回给你。"
+    "4) 要给本机送大文件/二进制/含代码围栏的正文，先把它放进对象存储换成短链，"
+    "再给链接（一行一个：URL [目标路径] [sha1=...]，一次最多 8 个）：\n"
+    "```fetch\nhttps://aka.doubaocdn.com/s/xxxx  docs/a.zip  sha1=...\n```\n"
+    "系统会在用户机器上按「写 → 取 → 执行 → 读」的顺序真实落盘 / 下载 / 跑命令 / "
+    "上传附件，结果作为下一条消息回给你。"
 )
 
 SESSION_MUTATIONS = ("rename", "pin", "unpin", "archive", "unarchive", "move")
@@ -1122,28 +1145,172 @@ def extract_write_blocks(text: str, workspace: str = "",
 
 
 def write_files(workspace: str, writes: List[tuple],
-                limit: int = MAX_WRITE_BYTES) -> str:
-    """0.1.86：原子写入 ```write 块，返回可回灌的摘要（含 sha1，能校验）。"""
+                limit: int = MAX_WRITE_BYTES, trailing_newline: bool = True) -> str:
+    """0.1.86：原子写入 ```write 块，返回可回灌的摘要（含 sha1，能校验）。
+
+    0.1.88：默认给正文补一个收尾换行。以前正文最后一行没有 "\\n"，落盘后
+    `lines=31` 跟 `wc -l=30` 对不上，git 也会提示 `No newline at end of file`。
+    补的是规范收尾，不改内容语义；`lines` 改成真正的换行个数，跟 `wc -l` 一致。
+    要逐字节还原不加换行的场景，把 trailing_newline 关掉。
+    """
     parts: List[str] = []
     for index, (path, content) in enumerate(writes, 1):
-        raw = content.encode("utf-8")
+        body = content
+        added = False
+        if trailing_newline and not body.endswith("\n"):
+            body += "\n"
+            added = True
+        raw = body.encode("utf-8")
         if len(raw) > limit:
             parts.append("[%d] 超限（%d 字节 > %d）：%s" % (index, len(raw), limit, path))
             continue
+        tmp = path + RELAY_TMP_SUFFIX
         try:
             parent = os.path.dirname(path)
             if parent:
                 os.makedirs(parent, exist_ok=True)
-            tmp = path + ".tmp"
             with open(tmp, "wb") as handle:
                 handle.write(raw)
             os.replace(tmp, path)
             digest = hashlib.sha1(raw).hexdigest()
-            parts.append("[%d] 写入 %s\nsha1=%s\nlines=%d\nbytes=%d" % (
-                index, path, digest, len(content.splitlines()), len(raw)))
+            parts.append("[%d] 写入 %s\nsha1=%s\nlines=%d\nbytes=%d%s" % (
+                index, path, digest, raw.count(b"\n"), len(raw),
+                "\nnewline=已补齐（原文结尾没有换行）" if added else ""))
         except Exception as exc:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
             parts.append("[%d] 写入失败 %s：%s" % (index, path, str(exc)[:200]))
     return "\n\n".join(parts)
+
+
+def extract_fetch_items(text: str, workspace: str = "",
+                        limit: int = MAX_FETCH_FILES) -> List[tuple]:
+    """0.1.88：取出 ```fetch 代码块，解析成 (url, 目标绝对路径, 期望 sha1) 列表。
+
+    一行一个：URL [目标路径] [sha1=...]。目标路径可省，省了就从 URL 的文件名取；
+    相对路径按 workspace 解析；带空格就用引号包住（按 shell 词法切）。
+    只认 http/https，别的协议一概不收；同一个 URL 只取一次。
+    """
+    out: List[tuple] = []
+    seen = set()
+    base = workspace or os.getcwd()
+    for block in FETCH_BLOCK_RE.findall(text or ""):
+        for line in block.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                tokens = shlex.split(line, comments=False)
+            except ValueError:
+                tokens = line.split()
+            if not tokens:
+                continue
+            url = tokens[0].strip("`\"'")
+            if not url.lower().startswith(("http://", "https://")):
+                continue
+            expect = ""
+            rest: List[str] = []
+            for token in tokens[1:]:
+                token = token.strip("`\"'")
+                if token.lower().startswith("sha1="):
+                    expect = token[5:].strip().lower()
+                elif re.fullmatch(r"[0-9a-fA-F]{40}", token):
+                    expect = token.lower()
+                elif token:
+                    rest.append(token)
+            raw_path = " ".join(rest).strip()
+            if not raw_path:
+                name = os.path.basename(url.split("?")[0].split("#")[0]) or "download.bin"
+                raw_path = name
+            path = raw_path if os.path.isabs(raw_path) else os.path.join(base, raw_path)
+            path = os.path.normpath(os.path.expanduser(path))
+            if url in seen:
+                continue
+            seen.add(url)
+            out.append((url, path, expect))
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def fetch_files(workspace: str, items: List[tuple], limit: int = MAX_FETCH_BYTES,
+                timeout: int = FETCH_TIMEOUT) -> str:
+    """0.1.88：按短链取文件，边下边算 sha1，先落临时文件再原子替换。
+
+    任何一步失败（网络、超限、sha1 不符）都不动目标文件，临时文件当场删掉——
+    「下载失败但目标被写成半截」比没下更糟。
+    """
+    parts: List[str] = []
+    for index, (url, path, expect) in enumerate(items, 1):
+        tmp = path + RELAY_TMP_SUFFIX
+        digest = hashlib.sha1()
+        total = 0
+        status = 0
+        try:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            request = urllib.request.Request(url, headers={
+                "User-Agent": "doubao-cli-gui/%s" % VERSION,
+            })
+            with urllib.request.urlopen(request, timeout=timeout) as response, \
+                    open(tmp, "wb") as handle:
+                status = getattr(response, "status", 0) or 0
+                while True:
+                    chunk = response.read(FETCH_CHUNK)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > limit:
+                        raise ValueError("超过 %d 字节上限" % limit)
+                    digest.update(chunk)
+                    handle.write(chunk)
+            got = digest.hexdigest()
+            if expect and got != expect:
+                raise ValueError("sha1 不匹配（期望 %s）" % expect)
+            os.replace(tmp, path)
+            parts.append("[%d] 取回 %s\nfrom=%s\nhttp=%s\nsha1=%s\nbytes=%d" % (
+                index, path, url, status or "-", got, total))
+        except Exception as exc:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
+            parts.append("[%d] 取回失败 %s\nfrom=%s\n原因：%s" % (
+                index, path, url, str(exc)[:200]))
+    return "\n\n".join(parts)
+
+
+def prune_stale_tmp(workspace: str, max_age: int = RELAY_TMP_MAX_AGE,
+                    depth: int = 2) -> int:
+    """0.1.88：清掉被中断的取/写留下的 *.relaytmp。
+
+    只认自己的后缀，只清超过 max_age 的，最多向下走 depth 层——
+    宁可留几个残渣，也不误删用户自己的 .tmp 或正在写的文件。返回清掉几个。
+    """
+    root = workspace or os.getcwd()
+    now = time.time()
+    removed = 0
+    base_depth = root.rstrip(os.sep).count(os.sep)
+    for current, dirs, files in os.walk(root):
+        if current.rstrip(os.sep).count(os.sep) - base_depth >= depth:
+            dirs[:] = []
+        for name in files:
+            if not name.endswith(RELAY_TMP_SUFFIX):
+                continue
+            path = os.path.join(current, name)
+            try:
+                if now - os.path.getmtime(path) < max_age:
+                    continue
+                os.unlink(path)
+                removed += 1
+            except OSError:
+                continue
+    return removed
 
 
 def run_blocks(workspace: str, blocks: List[str], timeout: int = EXEC_RELAY_TIMEOUT,
@@ -2031,13 +2198,24 @@ class Session:
     def _relay_after(self, text: str) -> None:
         """0.1.83：回答里带了 ```run 代码块，就在本机执行并回灌结果。
         0.1.85：```read 代码块走附件上传，把文件全文送回云端，代替文本搬运。
-        0.1.86：```write 代码块原子落盘并回 sha1；固定按「写 → 执行 → 读」顺序。
+        0.1.86：```write 代码块原子落盘并回 sha1。
+        0.1.88：```fetch 代码块按短链取回大文件/二进制，固定按「写 → 取 → 执行 → 读」。
         """
         blocks = extract_run_blocks(text)
         workspace = str(self.config.get("workspace") or os.getcwd())
+        # 0.1.88：本会话第一次回灌时清一遍被中断的 *.relaytmp（只清 6 小时前的，
+        # 只认自己的后缀，最多往下两层），别让残渣跟着仓库一直滚下去。
+        if not getattr(self, "relay_seq", 0):
+            try:
+                pruned = prune_stale_tmp(workspace)
+                if pruned:
+                    self._notice("清掉 %d 个上次残留的中间文件" % pruned)
+            except Exception:
+                pass
         reads = extract_read_paths(text, workspace)
         writes = extract_write_blocks(text, workspace)
-        if not blocks and not reads and not writes:
+        fetches = extract_fetch_items(text, workspace)
+        if not blocks and not reads and not writes and not fetches:
             return
         # 0.1.84：拿不到会话号就不回灌。以前会带着空 cid 发出去，CLI 顺手新开一个
         # 会话，执行结果落到别处，人看到的是「新会话待回填」。
@@ -2050,16 +2228,19 @@ class Session:
         label = []
         if writes:
             label.append("%d 个写入" % len(writes))
+        if fetches:
+            label.append("%d 个下载" % len(fetches))
         if blocks:
             label.append("%d 条命令" % len(blocks))
         if reads:
             label.append("%d 个文件" % len(reads))
         self._add_message("system", "云端思考 · 本机执行：" + " / ".join(label))
         self._save_history()
-        threading.Thread(target=self._relay_worker, args=(blocks, reads, writes), daemon=True).start()
+        threading.Thread(target=self._relay_worker,
+                         args=(blocks, reads, writes, fetches), daemon=True).start()
 
     def _relay_worker(self, blocks: List[str], reads: List[str] = None,
-                      writes: List[tuple] = None) -> None:
+                      writes: List[tuple] = None, fetches: List[tuple] = None) -> None:
         time.sleep(0.5)
         workspace = str(self.config.get("workspace") or os.getcwd())
         self.relay_seq = getattr(self, "relay_seq", 0) + 1
@@ -2067,9 +2248,15 @@ class Session:
             self.relay_seq, time.strftime("%H:%M:%S"))]
         # 0.1.86：固定顺序「写 → 执行 → 读」。先落盘，命令才能验证刚写的文件；
         # 最后读，把产出原样送回云端。顺序写在协议里，模型按这个心智组织。
+        # 0.1.88：中间插入「取」——下载来的脚本/数据必须赶在这一轮执行之前到位。
         if writes:
             parts.append("写入结果（工作目录 %s）：\n%s" % (
-                workspace, write_files(workspace, writes)))
+                workspace,
+                write_files(workspace, writes,
+                            trailing_newline=bool(self.config.get("write_trailing_newline", True)))))
+        if fetches:
+            parts.append("下载结果（工作目录 %s）：\n%s" % (
+                workspace, fetch_files(workspace, fetches)))
         if blocks:
             parts.append("本机执行结果（工作目录 %s）：\n%s" % (
                 workspace, run_blocks(workspace, blocks)))
