@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.60
+// @version      0.1.61
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.60';
+  var SCRIPT_VERSION = '0.1.61';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -1020,7 +1020,7 @@
         '<div class="dbg-logs"></div>',
         '<div class="dbg-tip">这里的选项直接写进本机 CLI 配置，等价于 GUI 设置页。</div>',
       '</div>',
-      '<div class="dbg-input" style="display:none">',
+      '<div class="dbg-pending" style="display:none">',
         '<div class="dbg-ask"></div>',
         '<button data-act="ask-open" style="background:#bf8700">补充信息</button>',
       '</div>',
@@ -1549,15 +1549,27 @@
     return m;
   }
 
+  function otherModalOpen(except) {
+    var ids = [AP_ID, ASK_ID];
+    for (var i = 0; i < ids.length; i += 1) {
+      if (ids[i] === except) continue;
+      var node = document.getElementById(ids[i]);
+      if (node && node.classList.contains('open')) return true;
+    }
+    return false;
+  }
+
   function hideApprovalModal() {
     var m = document.getElementById(AP_ID);
     if (m) m.classList.remove('open');
+    if (otherModalOpen(AP_ID)) return;
     if (S.baseTitle && document.title.indexOf('⚠ 待审批') === 0) document.title = S.baseTitle;
   }
 
   function paintApprovalModal(d) {
     var m = document.getElementById(AP_ID);
     if (!m) return;
+    if (S.offline || S.needToken) { hideApprovalModal(); return; }
     var a = d && d.approval;
     if (!a) { hideApprovalModal(); S.shownApproval = ''; return; }
     var key = approvalKey(d);
@@ -1636,9 +1648,9 @@
         'background:transparent;color:#e8e8e8;font-size:13px;cursor:pointer}',
         '#' + ASK_ID + ' .dbg-ask-foot button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff;font-weight:600}',
         '#' + ASK_ID + ' .dbg-ask-tip{font-size:11px;color:#8b93a1;margin-top:10px;line-height:1.45}',
-        '#dbg-dock .dbg-input{margin-top:8px;padding:8px;border-radius:10px;background:rgba(191,135,0,.16);font-size:12px}',
-        '#dbg-dock .dbg-input .dbg-ask{opacity:.9;margin-bottom:6px;word-break:break-all}',
-        '#dbg-dock .dbg-input button{padding:4px 10px;border-radius:8px;border:0;font-size:12px;cursor:pointer;color:#fff}'
+        '#dbg-dock .dbg-pending{margin-top:8px;padding:8px;border-radius:10px;background:rgba(191,135,0,.16);font-size:12px}',
+        '#dbg-dock .dbg-pending .dbg-ask{opacity:.9;margin-bottom:6px;word-break:break-all}',
+        '#dbg-dock .dbg-pending button{padding:4px 10px;border-radius:8px;border:0;font-size:12px;cursor:pointer;color:#fff}'
       ].join('');
       (document.head || document.documentElement).appendChild(st);
     }
@@ -1754,12 +1766,14 @@
   function hideInputModal() {
     var m = document.getElementById(ASK_ID);
     if (m) m.classList.remove('open');
+    if (otherModalOpen(ASK_ID)) return;
     if (S.baseTitle && document.title.indexOf('⌛ 待补充') === 0) document.title = S.baseTitle;
   }
 
   function paintInputModal(d) {
     var m = document.getElementById(ASK_ID);
     if (!m) return;
+    if (S.offline || S.needToken) { hideInputModal(); return; }
     var items = askItems(d);
     if (!items.length) { hideInputModal(); S.shownInput = ''; return; }
     if (d && d.approval) { hideInputModal(); return; }
@@ -1778,6 +1792,10 @@
 
   function paint() {
     if (!dock) return;
+    // 0.1.61：这里以前误把 .dbg-input（发送框）当成补充信息条去设 display，
+    // 一 paint 就把输入框藏了。补充信息条已改名 .dbg-pending，发送框不再被碰。
+    var sendBox = dock.querySelector('textarea.dbg-input');
+    if (sendBox) sendBox.style.display = '';
     paintApprovalModal(S.data);
     paintInputModal(S.data);
     dock.className = (isDark() ? 'dark' : 'light') + (S.collapsed ? ' collapsed' : '') + (S.offline ? ' offline' : '');
@@ -1995,7 +2013,7 @@
     }
 
     // 补充信息（0.1.54）
-    var askBox = dock.querySelector('.dbg-input');
+    var askBox = dock.querySelector('.dbg-pending');
     if (askBox) {
       var hasAsk = false;
       var askText = '';

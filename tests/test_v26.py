@@ -59,7 +59,7 @@ class SupersedeCase(unittest.TestCase):
         self.session = core.Session(_config(self.tmp), lambda event: None)
 
     def test_approval_not_taken_without_force(self) -> None:
-        """0.1.60：审批是 CLI 真在等人点允许，页面发新消息不该把它杀掉。"""
+        """0.1.61：审批是 CLI 真在等人点允许，页面发新消息不该把它杀掉。"""
         self.session.status = "approval"
         self.session.approval = {"tool": "bash"}
         self.session.runner = FakeRunner(True)
@@ -117,8 +117,8 @@ class ScriptCase(unittest.TestCase):
             self.text = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.60")
-        self.assertIn("// @version      0.1.60", self.text)
+        self.assertEqual(core.VERSION, "0.1.61")
+        self.assertIn("// @version      0.1.61", self.text)
 
     def test_force_retry(self) -> None:
         self.assertIn("function postSend(payload, retried)", self.text)

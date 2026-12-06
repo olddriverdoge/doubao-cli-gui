@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.60：把 GUI + 本地 CLI 注册成常驻服务，重启后能接回没跑完的那一轮。"""
+"""0.1.61：把 GUI + 本地 CLI 注册成常驻服务，重启后能接回没跑完的那一轮。"""
 import io
 import json
 import os
@@ -33,7 +33,7 @@ class UnitCase(unittest.TestCase):
         boot = service.termux_boot_text("/data/app", "/usr/bin/python3", 8989, "/tmp/s.log")
         self.assertIn("sv up doubao-gui", boot)
         self.assertIn("nohup", boot)
-        # 0.1.60：runsvdir 没起时 sv 只会报 supervise/ok 不存在，开机脚本要先拉起它
+        # 0.1.61：runsvdir 没起时 sv 只会报 supervise/ok 不存在，开机脚本要先拉起它
         self.assertIn("runsvdir", boot)
         self.assertIn('pgrep -f "runsvdir $SVDIR"', boot)
 
@@ -49,7 +49,7 @@ class UnitCase(unittest.TestCase):
         self.assertIn("setsid", text)
         self.assertIn('server.py --port "$PORT"', text)
         self.assertIn("8989", text)
-        # 0.1.60：重复执行是安全的，端口活着就直接退出
+        # 0.1.61：重复执行是安全的，端口活着就直接退出
         self.assertIn('if [ "$(alive)" = "1" ]', text)
         self.assertIn("exit 0", text)
 
@@ -78,7 +78,7 @@ class InstallCase(unittest.TestCase):
             self.assertTrue(os.path.isfile(path), path)
             self.assertTrue(os.stat(path).st_mode & stat.S_IXUSR, path)
         self.assertTrue(os.path.isfile(os.path.join(home, ".termux", "boot", "doubao-gui.sh")))
-        # 0.1.60：run 脚本必须在 $PREFIX/var/service，不能在 $HOME/var/service
+        # 0.1.61：run 脚本必须在 $PREFIX/var/service，不能在 $HOME/var/service
         run = os.path.join(prefix, "var", "service", "doubao-gui", "run")
         self.assertIn(run, result["files"])
         self.assertFalse(os.path.exists(os.path.join(home, "var", "service", "doubao-gui", "run")))

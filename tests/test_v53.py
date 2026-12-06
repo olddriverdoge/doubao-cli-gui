@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.60：CLI 内部审批必须在页面弹窗里问人；官方前端只作兜底。"""
+"""0.1.61：CLI 内部审批必须在页面弹窗里问人；官方前端只作兜底。"""
 import io
 import os
 import re
@@ -70,7 +70,9 @@ class ScriptCase(unittest.TestCase):
 
     def test_modal_shows_even_when_dock_collapsed(self) -> None:
         # paint 一开始就画弹窗，不经过 collapsed 分支
-        self.assertIn("if (!dock) return;\n    paintApprovalModal(S.data);", JS)
+        head = JS[JS.index("function paint() {"):JS.index("function paint() {") + 700]
+        self.assertIn("paintApprovalModal(S.data);", head)
+        self.assertTrue(head.index("paintApprovalModal(S.data);") < head.index("dock.className"))
 
     def test_official_approve_not_intercepted(self) -> None:
         # 官方前端的审批请求原样放行（我们只拦聊天发送/流）

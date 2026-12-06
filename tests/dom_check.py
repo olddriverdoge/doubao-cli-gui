@@ -6,7 +6,7 @@
 
 检查项：注入成功、模型按钮显示全名（超长会加 .marquee）、点「更多」抽屉真的可见
 （0.1.50 的 bug 就是类名加了但行内 display:none 压着）、点模型格能展开清单；
-0.1.60 起再加一条：CLI 审批进来必须弹出页面弹窗，四个选项都在，点「拒绝」能调接口。
+0.1.61 起再加一条：CLI 审批进来必须弹出页面弹窗，四个选项都在，点「拒绝」能调接口。
 没有 playwright/chromium 时打印 SKIP 并退出 0。
 """
 import json
@@ -126,7 +126,7 @@ def main() -> int:
             failures.append("模型清单展不开")
         page.locator(".dbg-model-btn").first.click()
         page.wait_for_timeout(200)
-        # 0.1.60：CLI 审批 → 页面弹窗
+        # 0.1.61：CLI 审批 → 页面弹窗
         APPROVAL_MODE["on"] = True
         page.wait_for_timeout(1500)
         if not page.locator("#dbg-approval-modal.open").is_visible():
@@ -148,7 +148,7 @@ def main() -> int:
                     sent = {}
                 if sent.get("allow") is not False:
                     failures.append("拒绝没有传 allow=false：%s" % (APPROVALS[-1],))
-        # 0.1.60：补充信息弹窗
+        # 0.1.61：补充信息弹窗
         page.wait_for_timeout(1200)
         ASK_MODE["on"] = True
         page.wait_for_timeout(1500)
@@ -172,6 +172,17 @@ def main() -> int:
                 if sent.get("clarifyId") != "cl-1":
                     failures.append("补充信息没带 clarifyId")
         page.wait_for_timeout(800)
+        # 0.1.61 回归：任何 paint / 弹窗都不许把发送输入框藏掉
+        textarea = page.locator("#dbg-dock textarea.dbg-input")
+        if textarea.count() != 1:
+            failures.append("浮条里没有发送输入框")
+        elif not textarea.is_visible():
+            failures.append("浮条发送输入框被隐藏了（0.1.54 class 撞名回归）")
+        pending = page.locator("#dbg-dock .dbg-pending")
+        if pending.count() != 1:
+            failures.append("补充信息提示条不存在")
+        elif pending.evaluate("el => el.tagName.toLowerCase()") != "div":
+            failures.append("补充信息条占了 textarea 的 class")
         if errors:
             failures.append("页面报错：" + "; ".join(errors[:3]))
         browser.close()
@@ -180,7 +191,7 @@ def main() -> int:
         for item in failures:
             print(" -", item)
         return 1
-    print("OK: 抽屉可开、配置可见、模型名走马灯、清单可展开、审批弹窗可决策、补充信息可提交")
+    print("OK: 抽屉可开、发送框可见、模型名走马灯、审批弹窗、补充信息提交")
     return 0
 
 

@@ -71,7 +71,7 @@ class ArgCase(unittest.TestCase):
         return {"port": port, "bridge": bool(bridge)}
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.60")
+        self.assertEqual(core.VERSION, "0.1.61")
 
     def test_gui_default(self) -> None:
         got = self._capture([])
@@ -121,7 +121,7 @@ class BridgeOnlyHttpCase(unittest.TestCase):
         self.assertEqual(status, 200)
         body = json.loads(text)
         self.assertTrue(body.get("bridge"))
-        self.assertEqual(body.get("version"), "0.1.60")
+        self.assertEqual(body.get("version"), "0.1.61")
 
     def test_page_is_refused(self) -> None:
         status, text = self._open("/")
@@ -138,7 +138,7 @@ class AssetCase(unittest.TestCase):
     def test_bridge_js_prefers_8989(self) -> None:
         with open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8") as fh:
             text = fh.read()
-        self.assertIn("// @version      0.1.60", text)
+        self.assertIn("// @version      0.1.61", text)
         self.assertIn("http://127.0.0.1:8989", text)
         self.assertIn("rotateBase", text)
 

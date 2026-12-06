@@ -150,6 +150,21 @@ Available models: 自动, 豆包 2.1 Lite, …, DeepSeek V4.1 Flash, …
 
 **云端通讯不动**：不满足接管条件（无手势 / 探针模式 / 桥接离线）时，`fetch` 原样 `rawFetch.apply(...)` 放行给官方；我们只旁观、不改写响应，也不消费原始流（`res.clone()` 读副本）。
 
+## 浮条输入框不见了：class 撞名（0.1.61）
+
+0.1.54 加「补充信息」提示条时，我给它写了 `class="dbg-input"`——这个 class 本来是**发送输入框**（`textarea.dbg-input`）的。于是 `paint()` 里 `dock.querySelector('.dbg-input')` 抓到的是提示条，`style.display = hasAsk ? 'block' : 'none'` 每 1.2 秒把发送框设成 `display:none`，表现就是「浮条突然没有输入框」。
+
+修法：
+
+- 提示条改名 `dbg-pending`（class、CSS、查询三处一起改）。
+- `paint()` 一开始就把 `textarea.dbg-input` 的 `display` 复位，任何状态都不许再动它。
+- `dom_check.py` 增加断言：`#dbg-dock textarea.dbg-input` 必须可见、`.dbg-pending` 必须是 `div`——以后同类撞名会直接测试失败。
+
+顺手修的两个小问题：
+
+- 审批弹窗和补充信息弹窗互相 `hide` 时都会恢复 `document.title`，两个都在时会来回抖；现在只有「另一个弹窗没开着」才恢复。
+- 桥接离线 / 缺 token 时，桌面上的旧弹窗会一直挂着；现在离线态直接收起两个弹窗。
+
 ## `doubao-gui stop` 说停了其实还在（0.1.60）
 
 Termux 上实测过一次：`stop` 打印「已停止」，`pgrep` 和 `curl` 都还在。两个原因叠在一起：
