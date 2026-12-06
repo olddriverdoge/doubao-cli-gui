@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.79"
+VERSION = "0.1.80"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -1053,6 +1053,10 @@ class Session:
         self.last_activity = time.time()   # 0.1.26：判断上一轮是不是真的还在动
         self.trace: Optional[dict] = None
         self._trace_key = ""
+        # 0.1.80：运行中实时问 sessions status 拿到的云端进度（progress/tasks/status），
+        # 喂给浮条做「实时进度」，避免模型思考期 CLI 终端零输出、看起来像卡死。
+        self.live: dict = {}
+        self._live_at = 0.0
         self.logs: List[str] = []
         # 0.1.73：每行输出的时间戳 + 最后一次有输出的时刻。
         # 真机上「卡住还是还在想」全靠人猜，就是因为没有这两个数。
@@ -1114,6 +1118,7 @@ class Session:
             "pending": self.pending,
             "stalled": self.stalled,
             "trace": self.trace,
+            "live": self.live,
             "logs": self.logs[-200:],
             "logTs": [int(t) for t in self.log_ts[-200:]],
             "logSeq": self.log_seq,
@@ -1236,6 +1241,36 @@ class Session:
         self._notice("云端这一轮已结束：" + self.phase)
         self.emit(self._status_event())
 
+    def _poll_live(self) -> None:
+        """0.1.80：运行中周期性问 sessions status，把云端 progress/tasks 实时喂给浮条。
+
+        模型思考期 CLI 终端零输出，不靠这个就是「看着卡死、取消后复盘」。这里每 5 秒
+        问一次云端（run_id 还没解析出来时就问最新一条 run），把进度亮到页面。
+        """
+        if self.status not in ("running", "approval", "stalled"):
+            if self.live:
+                self.live = {}
+            return
+        now = time.time()
+        if now - self._live_at < 5.0:
+            return
+        self._live_at = now
+        payload = self._cloud_status(self.run_id or "")
+        if not payload:
+            return
+        tasks = payload.get("tasks") or {}
+        reply = payload.get("reply")
+        self.live = {
+            "status": str(payload.get("status") or ""),
+            "progress": str(payload.get("progress") or ""),
+            "reply": (str(reply.get("text") or "") if isinstance(reply, dict) else ""),
+            "running": int(tasks.get("running") or 0),
+            "completed": int(tasks.get("completed") or 0),
+            "failed": int(tasks.get("failed") or 0),
+            "at": int(now),
+        }
+        self.emit({"type": "live", "data": self.live})
+
     def _cloud_settle(self) -> str:
         """问云端这一轮到底结束了没有。
 
@@ -1319,6 +1354,7 @@ class Session:
             "version": VERSION,
             "messageCount": len(self.messages),
             "logs": self.logs[-40:],
+            "live": getattr(self, "live", {}),
             "logTs": [int(t) for t in (getattr(self, "log_ts", None) or [])[-40:]],
             "lastOutput": self.logs[-1] if self.logs else "",
             "idleFor": int(time.time() - (getattr(self, "last_output_at", 0) or self.started_at or time.time()))
@@ -1438,6 +1474,8 @@ class Session:
         self.cancelled_run = ""
         self.trace = None
         self._trace_key = ""
+        self.live = {}
+        self._live_at = 0.0
         self.logs = []
         self.log_ts = []
         self.last_output_at = time.time()
@@ -1525,6 +1563,10 @@ class Session:
             argv = self.runner._bin_argv("headless", "sessions", "stop", self.conversation_id)
             if self.run_id:
                 argv += ["--run", self.run_id]
+            # 0.1.80：漏带 --profile 时 sessions stop 用默认 profile 跑，未登录直接报
+            # "Doubao login is required"，服务端根本没停掉，只剩本地进程被终止。
+            if self.config.get("profile"):
+                argv += ["--profile", str(self.config["profile"])]
             argv += ["--json"]
             try:
                 result = subprocess.run(argv, capture_output=True, text=True, timeout=20)
@@ -2081,6 +2123,10 @@ class Session:
                 self.emit({"type": "tick", "data": {"elapsed": int(time.time() - self.started_at)}})
             try:
                 self._watch_cloud_only()
+            except Exception:
+                pass
+            try:
+                self._poll_live()
             except Exception:
                 pass
 

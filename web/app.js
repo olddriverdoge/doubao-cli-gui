@@ -43,7 +43,7 @@
   let traceOpen = false;
   try { traceOpen = localStorage.getItem("traceOpen") === "1"; } catch (error) { traceOpen = false; }
 
-  const state = { status: "idle", phase: "空闲", approval: null, pending: null, stalled: false, trace: null, logs: [], logSeq: 0, cid: "", rendered: new Set(), offline: false, appVersion: "", attach: [] };
+  const state = { status: "idle", phase: "空闲", approval: null, pending: null, stalled: false, trace: null, live: null, idleFor: 0, logs: [], logSeq: 0, cid: "", rendered: new Set(), offline: false, appVersion: "", attach: [] };
   let nativeMode = false;
   let toastTimer = 0;
 
@@ -161,6 +161,8 @@
     state.pending = data.pending || null;
     state.stalled = !!data.stalled;
     if (data.trace !== undefined) state.trace = data.trace || null;
+    if (data.live !== undefined) state.live = data.live || null;
+    if (data.idleFor !== undefined) state.idleFor = data.idleFor || 0;
     if (data.logs !== undefined) state.logs = data.logs || [];
     if (data.logSeq !== undefined) state.logSeq = data.logSeq || 0;
     if (data.conversationId !== undefined) {
@@ -231,6 +233,9 @@
       const done = steps.filter((step) => step.completed).length;
       parts.push("步骤 " + done + "/" + steps.length);
     }
+    if (state.live && state.live.progress) parts.push(String(state.live.progress));
+    else if (state.live && state.live.running) parts.push("云端任务进行中 " + state.live.running);
+    if (state.status === "running" && state.idleFor > 0) parts.push("静默 " + state.idleFor + "s");
     if (state.logs.length) parts.push("输出 " + state.logs.length + " 行");
     if (trace && trace.completed) parts.push("已完成");
     return parts.join(" · ");
@@ -240,7 +245,8 @@
     const trace = state.trace;
     const steps = (trace && trace.steps) || [];
     const visible = (!!trace && (state.status !== "idle" || !!trace.thinking || steps.length > 0)) ||
-      state.logs.length > 0;
+      state.logs.length > 0 || state.status === "running" || state.status === "approval" ||
+      (!!state.live && (state.live.progress || state.live.running));
     if (!visible) {
       traceBox.hidden = true;
       return;
