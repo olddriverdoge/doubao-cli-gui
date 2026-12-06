@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.84"
+VERSION = "0.1.85"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -125,11 +125,24 @@ RUN_BLOCK_RE = re.compile(r"```(?:run|bash|sh)[ \t]*\r?\n(.*?)```", re.S)
 EXEC_RELAY_LIMIT = 12       # 一条用户消息最多回灌几轮，防模型自激
 EXEC_RELAY_TIMEOUT = 120    # 单条命令超时（秒）
 EXEC_RELAY_OUTPUT = 4000    # 回灌输出截断（字符）
+
+# 0.1.85：读文件不再靠文本搬运。
+# 回灌的输出只有 4000 字，模型读一个一千行的文件要来回十几次、还得自己猜 sed 范围，
+# 大文件根本读不完。CLI 的 --attach 走 headless 纯协议上传（TOS 分片，单文件 100 MiB、
+# 单次 50 个），不需要浏览器。所以「读」改成：模型只给路径，桥接把文件当附件上传，
+# 内容原样进上下文，一次到位。
+READ_BLOCK_RE = re.compile(r"```(?:read|attach)[ \t]*\r?\n(.*?)```", re.S)
+MAX_READ_FILES = 8                              # 单轮回灌最多带几个附件
+MAX_READ_BYTES = 100 * 1024 * 1024              # 跟 CLI 的 100 MiB 上限对齐
+
 EXEC_RELAY_PROTOCOL = (
-    "【本机执行协议】你在云端，无法直接访问用户机器。需要执行命令或读写文件时，"
-    "只输出一个如下代码块，不要解释、不要假装看到输出：\n"
+    "【本机执行协议】你在云端，无法直接访问用户机器。用代码块提要求，一次只用一种，"
+    "不要解释、不要假装看到输出。\n"
+    "1) 要执行命令：\n"
     "```run\n<命令>\n```\n"
-    "系统会在用户机器上真实执行，并把输出作为下一条消息回给你。"
+    "2) 要读文件全文（走原生附件上传，不受 4000 字回灌上限限制，一次最多 8 个）：\n"
+    "```read\n<路径：相对 workspace 或绝对，一行一个>\n```\n"
+    "系统会在用户机器上真实执行命令 / 真实上传附件，结果作为下一条消息回给你。"
 )
 
 SESSION_MUTATIONS = ("rename", "pin", "unpin", "archive", "unarchive", "move")
@@ -1010,6 +1023,53 @@ def is_internal_apply(tool: str, operation: str) -> bool:
 def extract_run_blocks(text: str) -> List[str]:
     """0.1.83：取出回答里的 ```run / ```bash / ```sh 代码块（按出现顺序）。"""
     return [block.strip("\n") for block in RUN_BLOCK_RE.findall(text or "") if block.strip()]
+
+
+def extract_read_paths(text: str, workspace: str = "",
+                       limit: int = MAX_READ_FILES) -> List[str]:
+    """0.1.85：取出回答里的 ```read 代码块，解析成真实存在的绝对路径。
+
+    宽松解析：一行一个路径，允许带引号/反引号；相对路径按 workspace 解析。
+    不存在、是目录、超过 100 MiB 的一律丢掉（宁可少传，也不要让整轮因为一个
+    写错的路径直接失败）。去重后最多 limit 个。
+    """
+    out: List[str] = []
+    seen = set()
+    base = workspace or os.getcwd()
+    for block in READ_BLOCK_RE.findall(text or ""):
+        for line in block.splitlines():
+            raw = line.strip().strip("`\"'")
+            if not raw or raw.startswith("#"):
+                continue
+            token = raw.split()[0].strip("`\"'")
+            if not token:
+                continue
+            path = token if os.path.isabs(token) else os.path.join(base, token)
+            path = os.path.normpath(os.path.expanduser(path))
+            if path in seen:
+                continue
+            if not os.path.isfile(path):
+                continue
+            try:
+                if os.path.getsize(path) > MAX_READ_BYTES:
+                    continue
+            except OSError:
+                continue
+            seen.add(path)
+            out.append(path)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def human_bytes(size: int) -> str:
+    """0.1.85：回灌提示里的体积，人看得懂就行。"""
+    value = float(size or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return ("%d %s" % (value, unit)) if unit in ("B", "KB") else ("%.1f %s" % (value, unit))
+        value /= 1024.0
+    return "%.1f GB" % value
 
 
 def run_blocks(workspace: str, blocks: List[str], timeout: int = EXEC_RELAY_TIMEOUT,
@@ -1893,9 +1953,13 @@ class Session:
         return bool(self.config.get("exec_relay"))
 
     def _relay_after(self, text: str) -> None:
-        """0.1.83：回答里带了 ```run 代码块，就在本机执行并回灌结果。"""
+        """0.1.83：回答里带了 ```run 代码块，就在本机执行并回灌结果。
+        0.1.85：```read 代码块走附件上传，把文件全文送回云端，代替文本搬运。
+        """
         blocks = extract_run_blocks(text)
-        if not blocks:
+        workspace = str(self.config.get("workspace") or os.getcwd())
+        reads = extract_read_paths(text, workspace)
+        if not blocks and not reads:
             return
         # 0.1.84：拿不到会话号就不回灌。以前会带着空 cid 发出去，CLI 顺手新开一个
         # 会话，执行结果落到别处，人看到的是「新会话待回填」。
@@ -1905,15 +1969,46 @@ class Session:
         if self.relay_count >= EXEC_RELAY_LIMIT:
             self._notice("本机执行已到 %d 轮上限，停下让人看一眼（防模型自激）" % EXEC_RELAY_LIMIT)
             return
-        self._add_message("system", "云端思考 · 本机执行：%d 条命令" % len(blocks))
+        label = []
+        if blocks:
+            label.append("%d 条命令" % len(blocks))
+        if reads:
+            label.append("%d 个文件" % len(reads))
+        self._add_message("system", "云端思考 · 本机执行：" + " / ".join(label))
         self._save_history()
-        threading.Thread(target=self._relay_worker, args=(blocks,), daemon=True).start()
+        threading.Thread(target=self._relay_worker, args=(blocks, reads), daemon=True).start()
 
-    def _relay_worker(self, blocks: List[str]) -> None:
+    def _relay_worker(self, blocks: List[str], reads: List[str] = None) -> None:
         time.sleep(0.5)
         workspace = str(self.config.get("workspace") or os.getcwd())
-        output = run_blocks(workspace, blocks)
-        sent = self.send("本机执行结果（工作目录 %s）：\n%s" % (workspace, output), relay=True)
+        parts: List[str] = []
+        if blocks:
+            parts.append("本机执行结果（工作目录 %s）：\n%s" % (
+                workspace, run_blocks(workspace, blocks)))
+        if reads:
+            # 0.1.85：附件只作用于这一条回灌消息；send() 里跑起来之后会清掉。
+            self.config["attach"] = list(reads)
+            total = 0
+            for path in reads:
+                try:
+                    total += os.path.getsize(path)
+                except OSError:
+                    pass
+            parts.append("已附上 %d 个文件（共 %s）：%s\n正文就在附件里，直接读，不用再 cat。"
+                         % (len(reads), human_bytes(total),
+                            ", ".join(os.path.basename(path) for path in reads)))
+            try:
+                save_config(self.config)
+            except Exception:
+                pass
+        sent = self.send("\n\n".join(parts), relay=True)
+        if self.config.get("attach"):
+            # 发送失败（被顶掉/进程没起来）时也要清，否则下一轮会带着旧附件偷跑
+            self.config["attach"] = []
+            try:
+                save_config(self.config)
+            except Exception:
+                pass
         if not sent.get("ok"):
             self._notice("回灌失败：%s" % (sent.get("error") or "未知原因"))
 

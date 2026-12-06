@@ -226,6 +226,50 @@ Tampermonkey → 该脚本 →「检查更新」即可升到当前服务版本�
 
 看到这句就说明：页面行为对应的不是这份代码。
 
+## 读文件走原生附件：一次读完，不再 4000 字一段（0.1.85）
+
+0.1.83 的 `exec_relay` 把耗时从 13 分半压到 25 秒，但**读**这件事一直没解：
+回灌输出写死 `EXEC_RELAY_OUTPUT = 4000` 字符，模型要读一个一千行的 `core.py`，
+得自己算 `sed -n '1,120p'` 的范围，来回十几次，还经常读丢。
+
+根因不是截断值太小，是**通道选错了**——把文件当文本搬，永远受消息长度限制。
+
+CLI 其实有原生附件通道。查了 `doubao-cli@0.23.4` 源码：
+
+```js
+// headless.mjs:427 —— 在 runtime 分支之外，cloud 也走这里
+const attachmentBlocks = options.attachments?.length
+  ? await uploadHeadlessAttachments(client, await resolveAttachmentFiles(options.attachments), remaining()) : [];
+const body = completionBody({ conversationId, message, mode, goalId, model, reasoning,
+                              taskContext, localTaskParam, attachmentBlocks });
+```
+
+`uploadHeadlessAttachments` 是 `applyImageUpload → uploadTos(5 MiB 分片) → commitImageUpload`，
+**纯 HTTP，不需要浏览器**；`resolveAttachmentFiles` 没有扩展名白名单（未知类型回落
+`application/octet-stream`），单文件 100 MiB、单次 50 个。所以 Termux 上没 Chrome 也能传。
+
+0.1.85：
+
+- 协议多一种代码块，模型给路径就行：
+
+  ````text
+  ```read
+  core.py
+  src/app.mjs
+  ```
+  ````
+
+- `extract_read_paths()` 宽松解析：一行一个，允许引号/反引号，相对路径按 workspace 解析；
+  不存在、是目录、超过 100 MiB 的直接丢掉（宁可少传，也不要让一个写错的路径把整轮打死），
+  去重后最多 8 个；
+- `_relay_worker()` 先把命令跑完，再把路径塞进 `config["attach"]`，下一次回灌自然带上
+  `--attach`（`build_send` 已有这条拼装），附件正文原样进上下文；
+- 附件只作用于这一条回灌消息：发送后清空，**发送失败也清空**，避免下一轮带着旧附件偷跑；
+- `read` 和 `run` 可以同时出现，结果与附件合并成一条回灌。
+
+边界：附件是**整个文件**，不支持行范围；要截取片段仍然用 `run` 块 + `sed`。
+附件内容进的是模型上下文，不进 workspace，所以不会污染工作区。
+
 ## 一句话也卡到超时：整轮压根没启动（0.1.82）
 
 真机现象：发一句「运行 date」，页面显示已发送、浮条一直是「执行中」，
