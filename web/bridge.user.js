@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.71
+// @version      0.1.72
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.71';
+  var SCRIPT_VERSION = '0.1.72';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -1622,10 +1622,25 @@
     if (a.full_access) meta.push('完全访问');
     var cid = String((d && d.conversationId) || '');
     if (cid) meta.push('会话 ' + cid.slice(-6));
+    // 0.1.72：CLI 每轮开头会连问几次（trajectory / memory / attachments），
+    // 标出第几次，用户就知道还要点几下，「本轮都允许」一次放行完。
+    if (d && d.approvalCount > 1) meta.push('本轮第 ' + d.approvalCount + ' 次审批');
     var metaEl = m.querySelector('.dbg-ap-meta');
     if (metaEl) metaEl.textContent = meta.join(' · ') || '需要你确认';
     var detailEl = m.querySelector('.dbg-ap-detail');
-    if (detailEl) detailEl.textContent = String(a.detail || a.command || a.operation || '').slice(0, 1200);
+    if (detailEl) {
+      var body = String(a.detail || a.command || a.operation || '').slice(0, 1200);
+      if (a.internal) {
+        body = '［CLI 自己的记账文件，不是你工作区里的文件］\n' + body;
+      }
+      detailEl.textContent = body;
+    }
+    var tipEl = m.querySelector('.dbg-ap-tip');
+    if (tipEl) {
+      tipEl.textContent = a.internal
+        ? '这是 CLI 给自己写的记账文件（trajectory.jsonl / memory / MEMORY.md / attachments），不是你的文件操作。每轮开头都会问几次，建议点「本轮都允许」一次放行完，不然光是点它就要耗掉 CLI 的超时时间。'
+        : '这条审批来自本机 CLI，官方页面上的审批按钮管不到它。收起不会拒绝，agent 会一直等你决定。「本轮都允许」只在本轮有效，下一轮照样问你。';
+    }
     var fresh = key !== S.shownApproval;
     m.classList.add('open');
     if (fresh) {

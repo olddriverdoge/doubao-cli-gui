@@ -30,7 +30,24 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.71"
+VERSION = "0.1.72"
+
+# 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
+# 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
+# 表现为「弹窗都点成功了，然后整轮没了」。凡是需要人工确认的权限模式，都给个保底值，
+# 别让「人还没看完」变成「任务失败」。FullAccess 没人参与，按配置原值走。
+APPROVAL_TIMEOUT_FLOOR = 900
+
+# CLI 每轮开头会给自己写记账文件（trajectory.jsonl / memory / MEMORY.md / attachments），
+# 这些不是用户的文件操作，却一样会弹审批。前端据此显示「这是 CLI 自己的记账」提示。
+INTERNAL_APPLY_NAMES = {
+    "trajectory.jsonl",
+    "memory",
+    "MEMORY.md",
+    "attachments",
+    "sessions",
+    "notes",
+}
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -294,8 +311,22 @@ class Runner:
             flags += ["--reasoning", reasoning]
         return flags
 
+    def cli_timeout(self) -> int:
+        """本轮交给 CLI 的 --timeout（秒）。
+
+        0.1.72：非 FullAccess 模式下审批是人工的，而 CLI 的超时是从拉起就开始数的，
+        等人点审批同样消耗这口钟。配置成 150 这种小值时，四个审批还没点完 CLI 就
+        自己中止了，用户看到的是「弹窗都点了，然后整轮失败」。这里按审批模式抬保底，
+        配置比保底大就按配置。
+        """
+        configured = int(self.config.get("timeout") or 600)
+        mode = str(self.config.get("permission") or "ask_risky")
+        if mode == "always_allow":
+            return configured
+        return max(configured, APPROVAL_TIMEOUT_FLOOR)
+
     def _wait_flags(self) -> List[str]:
-        return ["--wait", "--timeout", str(int(self.config.get("timeout") or 600)), "--json"]
+        return ["--wait", "--timeout", str(self.cli_timeout()), "--json"]
 
     def _request_flags(self) -> List[str]:
         """本轮请求级选项：附件、项目、企业知识、技能开关、MCP、结构化回复。
@@ -565,7 +596,10 @@ class Runner:
             if extra and extra != turn.error and extra.lower().startswith("doubao"):
                 turn.error = (turn.error + " · " + extra)[:300]
         turn.tail = meaningful_tail(turn.raw_err)
-        if turn.exit_code not in (0, None) and not turn.error:
+        # 0.1.72：只要读到了 JSON 回执，退出码非 0 就不该再编一条「退出码 1（没有输出）」。
+        # 真机那次是 `sessions wait` 正常返回 {"status":"cancelled"}，退出码 1，
+        # 结果用户只看到「退出码 1（没有输出）」，真正的原因（整轮被取消）被盖掉了。
+        if payload is None and turn.exit_code not in (0, None) and not turn.error:
             line = turn.tail[-1] if turn.tail else ""
             turn.error = ("退出码 %s · %s" % (turn.exit_code, line))[:300] if line \
                 else "命令退出码 %s（没有输出）" % turn.exit_code
@@ -675,6 +709,9 @@ class Runner:
         elif tail.strip():
             line = tail.strip().splitlines()[-1]
         info["detail"] = " ".join(str(line).split())[:600]
+        # 0.1.72：CLI 自己的记账写入（trajectory/memory/attachments）和用户文件操作
+        # 长得一样，但拦下来问人没有意义，还白耗 CLI 的超时。标出来，前端给一句说明。
+        info["internal"] = is_internal_apply(info.get("tool") or "", info.get("operation") or "")
         info["id"] = "%s|%s|%d" % (info.get("tool") or "", info.get("operation") or "",
                                     int(time.time() * 1000))
         return info
@@ -902,6 +939,15 @@ AUTO_RESUME_DELAY = 2.0
 ECHO_LINES = {"y", "n", "yes", "no", "是", "否"}
 
 
+def is_internal_apply(tool: str, operation: str) -> bool:
+    """是不是 CLI 给自己写的记账文件（不是用户要动的文件）。"""
+    if str(tool or "").strip() != "local.workspace.apply":
+        return False
+    match = re.search(r"\(([^)]*)\)", str(operation or ""))
+    name = (match.group(1).strip() if match else str(operation or "").strip())
+    return name in INTERNAL_APPLY_NAMES
+
+
 def meaningful_tail(raw: str, limit: int = 6) -> List[str]:
     """0.1.71：从终端尾巴里挑出真正的错误行。
 
@@ -984,6 +1030,10 @@ class Session:
         self.phase = "空闲"
         self.conversation_id = str(config.get("last_conversation") or "")
         self.run_id = ""
+        # 0.1.72：这一轮被 CLI 明确取消过的 runId。续等它会立刻拿回 cancelled，
+        # 所以直接拦住，别让人对着一个死轮次反复点「续等」。
+        self.cancelled_run = ""
+        self.approval_count = 0
         self.started_at = 0.0
         self.approval: Optional[dict] = None
         self.auto_backup: Optional[list] = None
@@ -1051,6 +1101,7 @@ class Session:
             "startedAt": self.started_at,
             "elapsed": int(time.time() - self.started_at) if self.started_at else 0,
             "approval": self.approval,
+            "approvalCount": self.approval_count,
             "pending": self.pending,
             "stalled": self.stalled,
             "trace": self.trace,
@@ -1069,6 +1120,9 @@ class Session:
                 "mode": self.config.get("mode"),
                 "profile": self.config.get("profile"),
                 "timeout": int(self.config.get("timeout") or 600),
+                # 0.1.72：真正传给 CLI 的值（审批模式下有保底），和配置值分开显示，
+                # 免得 diag 上写 150、实际跑 900，排查时对不上。
+                "timeoutEffective": self.runner.cli_timeout(),
                 "skills": self.config.get("skills", True),
                 "enterprise": bool(self.config.get("enterprise")),
                 "project": self.config.get("project") or "",
@@ -1346,6 +1400,8 @@ class Session:
         self.last_error = None
         self.auto_resume = 0
         self.turn_allow_all = False
+        self.approval_count = 0
+        self.cancelled_run = ""
         self.trace = None
         self._trace_key = ""
         self.logs = []
@@ -1553,6 +1609,10 @@ class Session:
             self.emit(self._status_event())
         elif kind == "approval":
             self.approval = turn.approval
+            self.approval_count = getattr(self, "approval_count", 0) + 1
+            if self.approval is not None:
+                # 第几次审批：CLI 每轮开头会连问几次记账文件，前端据此提示「一次放行完」。
+                self.approval["ordinal"] = self.approval_count
             self.status = "approval"
             self.phase = "待审批"
             self.emit(self._status_event())
@@ -1644,15 +1704,45 @@ class Session:
             self.stalled = False
             self.pending = None
             self._add_message("assistant", text)
+        elif status == "cancelled" and not turn.error:
+            # 0.1.72：CLI 明确回 status=cancelled，就别再当成「还在跑」。
+            # 真机上这一条被渲染成了「退出码 1（没有输出）」，用户只看到卡住。
+            self.status = "error"
+            self.phase = "已取消"
+            self.stalled = False
+            self.cancelled_run = self.run_id
+            message = (
+                "这一轮被 CLI 取消了（status=cancelled）。\n"
+                "最常见的原因：CLI 的 --timeout 到点自己中止，而你看审批的时间也算在这口钟里。"
+                "现在非 FullAccess 模式已保底 %d 秒，重启后生效。\n"
+                "直接点「重发」再来一次即可，不用续等——续等也是 cancelled。"
+                % APPROVAL_TIMEOUT_FLOOR
+            )
+            self.last_error = {
+                "text": message,
+                "exit": getattr(turn, "exit_code", None),
+                "tail": list(getattr(turn, "tail", []) or [])[-6:],
+                "at": int(time.time()),
+                "cid": self.conversation_id,
+                "runId": self.run_id,
+            }
+            self._add_message("error", message)
         elif turn.error:
             message = turn.error
             lowered = message.lower()
-            # 只有“等不到/连接断”才接管；权限被拒、参数错误这类重试也没用，直接判失败
-            recoverable = any(key in lowered for key in ("timeout", "terminated", "disconnect", "econnreset", "socket", "closed"))
+            # 只有「连接被掐断」才值得续等；CLI 自己超时中止的那一轮服务端已经收尾，
+            # 续等只会拿到 cancelled，反而把人拖在假「还在跑」上。
+            recoverable = any(key in lowered for key in ("timeout", "terminated", "disconnect", "econnreset"))
             if "terminated" in lowered:
                 message = "连接中断（terminated）。任务仍在服务端：要用「续等」接管，不要重发"
             elif "timeout" in lowered:
-                message = "等待超时，任务没被取消：要用「续等」接管同一轮，不要重发"
+                # 0.1.72：CLI 的 --timeout 到点会中止这一轮（等审批的时间也计入）。
+                # 先续等确认一次：真被取消会立刻回来 cancelled，那时再重发，别盲目重发。
+                message = (
+                    "CLI 超时（--timeout 到点，等审批的时间也算在里面）。"
+                    "不要重发：先点「续等」用同一 runId 接回来；"
+                    "如果续等回来是 cancelled，说明这一轮已经被取消，那时再重发。"
+                )
             if recoverable and self.conversation_id and self.run_id and self.auto_resume < AUTO_RESUME_LIMIT:
                 self._schedule_auto_resume(message)
             elif recoverable and self.conversation_id and self.run_id:
@@ -1953,12 +2043,20 @@ class Session:
             self.auto_resume = 0
         if not self.conversation_id:
             return {"ok": False, "error": "还没有会话 ID"}
+        # 0.1.72：这一轮 CLI 已经明确回 cancelled，续等只会再拿一次 cancelled，
+        # 让人对着死轮次反复等。直接说清楚，让他重发。
+        if self.run_id and self.cancelled_run and self.cancelled_run == self.run_id:
+            return {
+                "ok": False,
+                "error": "这一轮已被 CLI 取消（cancelled），续等不会恢复，请直接重发",
+                "cancelled": True,
+            }
         argv = self.runner._bin_argv("headless", "sessions", "wait", self.conversation_id)
         if self.run_id:
             argv += ["--run", self.run_id]
         if self.config.get("profile"):
             argv += ["--profile", str(self.config["profile"])]
-        argv += ["--timeout", str(int(self.config.get("timeout") or 600)), "--json"]
+        argv += ["--timeout", str(self.runner.cli_timeout()), "--json"]
         self._remember_run()
         self.status = "running"
         self.phase = "续等" if not auto else "自动接管"

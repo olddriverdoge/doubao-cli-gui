@@ -274,9 +274,18 @@ rows.append(("是否存在", "是" if os.path.isfile(core.config_path()) else "�
 rows.append(("git 跟踪", "否（在 ~/.config 下，不进仓库）"))
 token = str(config.get("bridge_token") or "")
 rows.append(("bridge_token", (token[:4] + "…" + str(len(token)) + " 位") if token else "（空）"))
-for key in ("profile", "mode", "model", "permission", "reasoning", "timeout", "bin"):
+for key in ("profile", "mode", "model", "permission", "reasoning", "bin"):
     value = config.get(key)
     rows.append((key, value if value not in (None, "") else "-"))
+# 0.1.72：配置值和真正传给 CLI 的值不是一回事——审批模式下有保底，
+# 否则「150 秒里连点四次审批」会被 CLI 自己超时掐断。两个都打出来。
+raw_timeout = int(config.get("timeout") or 600)
+perm = str(config.get("permission") or "ask_risky")
+eff_timeout = raw_timeout if perm == "always_allow" else max(raw_timeout, core.APPROVAL_TIMEOUT_FLOOR)
+if eff_timeout != raw_timeout:
+    rows.append(("timeout", "%d  →  实际 %d（审批模式保底，等审批也算时间）" % (raw_timeout, eff_timeout)))
+else:
+    rows.append(("timeout", raw_timeout))
 space = str(config.get("workspace") or "")
 if space and not os.path.isabs(space):
     # 0.1.65：相对路径会被 CLI 按它自己的 cwd 解析，容易指到别处/项目根，明说。

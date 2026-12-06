@@ -186,6 +186,47 @@ Tampermonkey → 该脚本 →「检查更新」即可升到当前服务版本�
 
 看到这句就说明：页面行为对应的不是这份代码。
 
+## 审批都点了，整轮却「卡住」（0.1.72）
+
+真机第二次重测：四个审批弹窗都成功弹出来、都点了允许，然后整轮没了。
+`diag` 只留一句 `命令退出码 1（没有输出）`，`pgrep` 里已经没有 `doubao headless`。
+
+原始日志把真相写得很清楚：
+
+```
+Approve local.workspace.apply: write_file (trajectory.jsonl) ... ? [y/N] y
+Approve local.workspace.apply: ensure_dir (memory) ... ? [y/N] y
+Approve local.workspace.apply: ensure_file (MEMORY.md) ... ? [y/N] y
+Approve local.workspace.apply: ensure_dir (attachments) ... ? [y/N] {
+  "status": "unknown", "error": "timeout",
+  "message": "The operation was aborted due to timeout"
+```
+
+三个问题叠在一起：
+
+1. **CLI 的 `--timeout` 是从拉起就开始数的硬中止，人看审批的时间也算在里面。**
+   配置里当时是 150 秒，四个审批还没点完，第四次刚弹出、CLI 自己就超时把整轮中止了。
+2. 中止之后桥接照常去 `sessions wait`，CLI 回 `{"status": "cancelled"}`、退出码 1。
+   旧逻辑看到「退出码非 0 且没有 error 字段」，就编了一句
+   `命令退出码 1（没有输出）`，把「整轮被取消」这个真正的原因盖掉了。
+3. 每轮开头 CLI 要给自己的记账文件（`trajectory.jsonl` / `memory` / `MEMORY.md` /
+   `attachments`）各问一次审批。这些不是用户的文件操作，却要连点四次，
+   白耗上面那口超时的钟。
+
+0.1.72：
+
+- 非 `FullAccess` 模式下 `--timeout` 有保底 `APPROVAL_TIMEOUT_FLOOR = 900` 秒，
+  配置写 150 也按 900 跑（配置更大则按配置）。`diag` 会把两个值都打出来：
+  `timeout  150  →  实际 900（审批模式保底，等审批也算时间）`；`state.config`
+  多一个 `timeoutEffective`。`FullAccess` 没人参与等待，仍按配置原值。
+- 只要读到了 JSON 回执，就不再因为退出码非 0 编「没有输出」；
+  `status=cancelled` 单独一条：状态 `error` / 阶段 `已取消`，并说明是 CLI 超时
+  中止、直接重发即可。
+- 被取消过的 runId 记进 `cancelled_run`，对它点「续等」会被明确拒绝
+  （续等只会再拿一次 cancelled），而不是让人对着死轮次反复等。
+- 审批对象新增 `internal`（是不是 CLI 自己的记账文件）和 `ordinal`（本轮第几次）；
+  弹窗据此显示「本轮第 N 次审批」和一句说明，建议点「本轮都允许」一次放行完。
+
 ## lastError 只剩一个 `y`（0.1.71）
 
 真机 `diag` 出现过：
