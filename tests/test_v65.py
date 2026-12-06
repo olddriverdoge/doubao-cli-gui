@@ -29,10 +29,21 @@ class StaticCase(unittest.TestCase):
         import core
 
 
+def _free_port() -> int:
+    import socket
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return port
+
+
 class LivePidCase(unittest.TestCase):
-    PORT = 8993
+    # 固定端口会和上一轮残留进程撞车，每次现取空闲端口
+    PORT = 0
 
     def setUp(self) -> None:
+        type(self).PORT = _free_port()
         self.tmp = tempfile.mkdtemp(prefix="v65-")
         self.conf = os.path.join(self.tmp, "doubao-cli-gui")
         os.makedirs(self.conf)

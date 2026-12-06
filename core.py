@@ -30,7 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.69"
+VERSION = "0.1.70"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
@@ -130,6 +130,11 @@ def load_config() -> dict:
         pass
     if not config.get("workspace"):
         config["workspace"] = os.getcwd()
+    # 0.1.70：「本轮都允许」曾被写进 config["auto_approve"]=["*"] 并落盘，
+    # 那轮没正常收尾就一直留着——之后所有审批被静默放行，弹窗再也不出现。
+    raw = config.get("auto_approve")
+    if isinstance(raw, list) and "*" in raw:
+        config["auto_approve"] = [str(x) for x in raw if str(x) != "*"]
     return config
 
 
@@ -942,6 +947,10 @@ def idle_turn(payload: dict) -> bool:
 class Session:
     """一个对话的状态机，对外只发事件。"""
 
+    # 0.1.70：类级默认值——有些测试/兜底路径用 __new__ 造 Session，
+    # 没走 __init__，实例属性不存在时也要能安全读到 False。
+    turn_allow_all: bool = False
+
     def __init__(self, config: dict, emit: Callable[[dict], None]):
         self.config = config
         self.emit = emit
@@ -955,6 +964,8 @@ class Session:
         self.approval: Optional[dict] = None
         self.auto_backup: Optional[list] = None
         self.pending: Optional[dict] = None
+        # 0.1.70：只在本轮有效的「全部允许」，绝不落盘
+        self.turn_allow_all = False
         self.stalled = False
         # 0.1.47：CLI 自己的失败（unknown model / 登录失效 / 参数错）要能被页面看见，
         # 不能只躺在 sessions/<cid>.json 的 role=error 里等人翻文件。
@@ -1189,6 +1200,7 @@ class Session:
             "approval": self.approval,
             "pending": self.pending,
             "canAnswer": bool(self.pending),
+            "autoAllowTurn": bool(self.turn_allow_all),
             "canSend": self.status not in ("running", "approval"),
             "canResume": bool(self.conversation_id and self.run_id),
             "canStop": self.status in ("running", "approval", "stalled"),
@@ -1282,7 +1294,9 @@ class Session:
                 "ok": False,
                 "busy": True,
                 "error": "上一轮还没结束",
-                "hint": "上一轮 %.0fs 前还有输出，等它跑完，或在浮动条点停止后再发。" % idle_for,
+                "hint": "上一轮 %.0fs 前还有输出（run %s）。等它跑完；或点浮条「停止」；"
+                        "确认它已经死了就点「重发强制接管」。" % (
+                            idle_for, str(self.run_id or "-")[-8:]),
                 "idleFor": round(idle_for, 1),
             }
         why = "用户强制接管"
@@ -1307,6 +1321,7 @@ class Session:
         self.stalled = False
         self.last_error = None
         self.auto_resume = 0
+        self.turn_allow_all = False
         self.trace = None
         self._trace_key = ""
         self.logs = []
@@ -1354,12 +1369,10 @@ class Session:
             return {"ok": False, "error": "没有待审批的请求"}
         detail = self.approval
         self.approval = None
-        if allowed and scope == "turn" and self.auto_backup is None:
-            self.auto_backup = list(self.config.get("auto_approve") or [])
-            self.config["auto_approve"] = ["*"]
-        elif scope == "always":
-            self.config["auto_approve"] = ["*"]
-            save_config(self.config)
+        if allowed and scope in ("turn", "always"):
+            # 0.1.70：以前写进 config 字典，这一轮任何一次 save_config 都会带上磁盘，
+            # 下一轮甚至重启后仍然生效，审批弹窗被永久静默。现在只记内存，收轮清掉。
+            self.turn_allow_all = True
         if not self.runner.approve(allowed):
             return {"ok": False, "error": "审批已失效"}
         self._notice(("已允许" if allowed else "已拒绝") + " · " + (detail.get("tool") or "操作"))
@@ -1545,7 +1558,7 @@ class Session:
         head = operation.split("(")[0].strip()
         key = f"{tool}:{head}"
         allowed = set(self.config.get("auto_approve") or [])
-        if "*" not in allowed and key not in allowed:
+        if not getattr(self, "turn_allow_all", False) and "*" not in allowed and key not in allowed:
             return
         self.approval = None
         self.runner.approve(True)
@@ -1561,6 +1574,7 @@ class Session:
     def _finish(self, turn: Turn) -> None:
         self.started_at = 0.0
         self.approval = None
+        self.turn_allow_all = False
         if getattr(turn, "stopped", False):
             # 用户点了停止：这不是失败，别显示“失败”让人以为出错了
             self.status = "stopped"
