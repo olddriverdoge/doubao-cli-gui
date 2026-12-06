@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version 0.1.92
+// @version 0.1.93
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.92';
+  var SCRIPT_VERSION = '0.1.93';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -749,6 +749,7 @@
   var FIELD_HELP = {
     workspace: '工作区：CLI 执行命令时的当前目录。agent 读写文件、跑命令的相对路径都以它为根。留空 = 用服务启动时的目录。',
     timeout: '超时(秒)：每一轮 sessions send --wait 最多等多久。超时会标成“断线/卡住”，可以点“续等”接着盯，不会自动重发消息。',
+    relay_limit: '回灌轮次：一条用户消息最多让本机执行几轮（本机执行 → 结果回灌 → 云端继续）。默认 12，真实项目可调到 30–50。到上限会明确提示；剩两轮也会提前提醒。',
     project: '项目：传给 CLI 的 --project，让 agent 在指定项目的上下文/规则里工作。留空 = 不指定。',
     mcp: 'MCP：逗号分隔的 MCP 服务名，开启后 agent 可以调用这些外部工具（本机命令、数据库等）。留空 = 不接 MCP。',
     attach: '附件：本机绝对路径，逗号分隔。发送时作为附件交给 CLI。目前只认路径，不支持在页面里上传文件。',
@@ -1093,6 +1094,9 @@
       '<div class="dbg-drawer">',
         '<div class="dbg-row"><span>工作区<b class="dbg-help" data-help="workspace" title="工作区：CLI 执行命令的当前目录">?</b></span><input type="text" data-k="workspace" placeholder="留空 = 启动目录"></div>',
         '<div class="dbg-row"><span>超时(秒)<b class="dbg-help" data-help="timeout" title="超时：每一轮最多等多久">?</b></span><input type="number" data-k="timeout" min="30" max="3600" step="30"></div>',
+        // 0.1.93：回灌轮次上限。真实项目一轮改十几处很正常，12 会在半路停住；
+        // 这里直接改，不用 SSH 回去动 config.json。
+        '<div class="dbg-row"><span>回灌轮次<b class="dbg-help" data-help="relay_limit" title="回灌轮次：一条消息最多让本机执行几轮（1–200）。到上限会明确提示，不会静默停。">?</b></span><input type="number" data-k="relay_limit" min="1" max="200" step="1"></div>',
         '<div class="dbg-row"><span>项目<b class="dbg-help" data-help="project" title="项目：传给 CLI --project">?</b></span><input type="text" data-k="project" placeholder="CLI --project"></div>',
         '<div class="dbg-row"><span>MCP<b class="dbg-help" data-help="mcp" title="MCP：可调用的外部工具服务">?</b></span><input type="text" data-k="mcp" placeholder="逗号分隔，可空"></div>',
         '<div class="dbg-row"><span>附件<b class="dbg-help" data-help="attach" title="附件：本机绝对路径">?</b></span><input type="text" data-k="attach" placeholder="本机绝对路径，逗号分隔"></div>',
@@ -1329,6 +1333,7 @@
       var value = ev.target.value;
       if (key === 'skills' || key === 'enterprise' || key === 'answer_via_send') value = value === '1';
       if (key === 'timeout') value = parseInt(value, 10) || 600;
+      if (key === 'relay_limit') value = parseInt(value, 10) || 12;
       if (key === 'mcp') value = String(value).split(',').map(function (s) { return s.trim(); }).filter(Boolean);
       if (key === 'attach') value = String(value).split(',').map(function (s) { return s.trim(); }).filter(Boolean);
       if (key === 'reply_schema') {
@@ -2117,6 +2122,10 @@
           if (!showCid) parts.push('会话 未识别 ' + String(location.pathname || '/').slice(0, 24));
           else parts.push('会话 ' + cidLabel(showCid));
           if (d.runId) parts.push('run ' + String(d.runId).slice(-6));
+          // 0.1.93：回灌进度直接亮出来，不用翻配置猜「还剩几轮」
+          if (d.relayCount > 0) {
+            parts.push('回灌 ' + d.relayCount + '/' + (d.relayLimit || 12));
+          }
         }
         meta.textContent = parts.join(' · ');
       }
@@ -2233,6 +2242,7 @@
     };
     fill('workspace', cfg.workspace || '');
     fill('timeout', cfg.timeout || 600);
+    fill('relay_limit', cfg.relayLimit || 12);
     fill('project', cfg.project || '');
     fill('mcp', (cfg.mcp || []).join(','));
     fill('attach', (cfg.attach || []).join(','));

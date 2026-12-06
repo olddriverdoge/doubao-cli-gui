@@ -34,7 +34,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.92"
+VERSION = "0.1.93"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -1807,6 +1807,8 @@ class Session:
                 "mode": self.config.get("mode"),
                 "profile": self.config.get("profile"),
                 "timeout": int(self.config.get("timeout") or 600),
+                # 0.1.93：回灌轮次上限，GUI 设置页与网页浮条都读这个值。
+                "relayLimit": int(self.config.get("relay_limit") or EXEC_RELAY_LIMIT),
                 # 0.1.72：真正传给 CLI 的值（审批模式下有保底），和配置值分开显示，
                 # 免得 diag 上写 150、实际跑 900，排查时对不上。
                 "timeoutEffective": (self.runner.cli_timeout() if hasattr(self.runner, "cli_timeout")
@@ -2016,6 +2018,10 @@ class Session:
             "timeout": int(self.config.get("timeout") or 600),
             "timeoutEffective": (self.runner.cli_timeout() if hasattr(self.runner, "cli_timeout")
                                   else int(self.config.get("timeout") or 600)),
+            # 0.1.93：回灌轮次上限也要给前端看到，否则用户不知道当前值、
+            # 也不知道为什么第 N 轮停下。
+            "relayLimit": int(self.config.get("relay_limit") or EXEC_RELAY_LIMIT),
+            "relayCount": int(getattr(self, "relay_count", 0) or 0),
             "autoApproveInternal": bool(self.config.get("auto_approve_internal")),
             "answer_via_send": bool(self.config.get("answer_via_send")),
             "version": VERSION,

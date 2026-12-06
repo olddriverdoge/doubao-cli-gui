@@ -1159,6 +1159,16 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": False, "error": "超时范围 30–3600 秒"}
             config["timeout"] = value
             changed = True
+        # 0.1.93：回灌轮次上限，前端浮条「更多」里直接改。
+        if "relay_limit" in payload:
+            try:
+                value = int(payload["relay_limit"])
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "回灌轮次必须是整数"}
+            if not 1 <= value <= 200:
+                return {"ok": False, "error": "回灌轮次范围 1–200"}
+            config["relay_limit"] = value
+            changed = True
         if "skills" in payload:
             config["skills"] = bool(payload["skills"])
             changed = True

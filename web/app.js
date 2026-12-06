@@ -762,6 +762,14 @@
       timeout.value = String(config.timeout || 600);
       body.appendChild(field("等待超时（秒）", timeout));
 
+      // 0.1.93：回灌轮次上限。到上限会明确提示，不会静默停在半路。
+      const relayLimit = document.createElement("input");
+      relayLimit.type = "number";
+      relayLimit.min = "1";
+      relayLimit.max = "200";
+      relayLimit.value = String(config.relayLimit || 12);
+      body.appendChild(field("回灌轮次上限", relayLimit));
+
       const skills = document.createElement("input");
       skills.type = "checkbox";
       skills.checked = config.skills !== false;
@@ -839,6 +847,7 @@
           model: model.value,
           reasoning: reasoning.value,
           timeout: Number(timeout.value) || 600,
+          relay_limit: Number(relayLimit.value) || 12,
           skills: skills.checked,
           enterprise: enterprise.checked,
           project: project.value,
