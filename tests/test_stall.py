@@ -22,6 +22,13 @@ def check(label, condition, detail=""):
 
 
 import core
+import unittest
+
+# 0.1.94：这个文件是「脚本式检查」（模块级直接跑 check 并改写 core.save_config），
+# 被 unittest discover 当测试模块导入时会污染后续用例的配置目录。
+# 用脚本方式跑：python3 tests/test_stall.py
+if __name__ != "__main__":
+    raise unittest.SkipTest("test_stall 是脚本式检查，用 python3 tests/test_stall.py 跑")
 
 core.SESSION_DIR = tempfile.mkdtemp(prefix="gui-stall-")
 core.AUTO_RESUME_DELAY = 0.05
@@ -95,9 +102,13 @@ check("后台真的调了 resume(auto=True)", calls == [True], str(calls))
 print("\n超时错误也走接管")
 session, events = make_session()
 session.auto_resume = core.AUTO_RESUME_LIMIT
+# 0.1.94：runId 为空时会去云端探一次；脚本式检查里别真起 CLI
+session._cloud_latest_run = lambda: {}
 session._finish(make_turn(result={"status": "running"}, error="timeout"))
 check("超时不是 failed 而是 stalled", session.status == "stalled", session.status)
-check("超时文案说不要重发", any("不要重发" in m.get("text", "") for m in session.messages))
+check("超时文案说清楚要不要重发",
+      any(("不要重发" in m.get("text", "")) or ("直接重发" in m.get("text", ""))
+          for m in session.messages))
 
 print("\n正常完成不受影响")
 session, events = make_session()

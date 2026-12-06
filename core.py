@@ -34,7 +34,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.93"
+VERSION = "0.1.94"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -2693,18 +2693,35 @@ class Session:
             # 整轮没启动的，续等也是白续（服务端那一轮根本没建任务），直接报因。
             if denied:
                 recoverable = False
+            # 0.1.94：超时/断线时本地常拿不到 runId（0.1.81 起 send 会先清空上一轮的），
+            # 于是 canResume=False，浮条根本没有「续等」按钮，提示却让人点它。
+            # 这里去云端补一次最新 run：还在跑就挂上「续等」，已收尾就明说直接重发。
+            cloud_hint = ""
+            if recoverable and not self.run_id and self.conversation_id:
+                probe = self._cloud_latest_run() or {}
+                rid = str(probe.get("runId") or "")
+                cstate = str(probe.get("status") or "")
+                if rid and cstate in ("running", "pending", "queued", "approval"):
+                    self.run_id = rid
+                    cloud_hint = "云端这一轮还在跑（%s），点「续等」用同一 run 接回来，别重发。" % cstate
+                elif cstate in ("completed", "done", "success"):
+                    cloud_hint = "云端这一轮已经结束（completed），直接重发即可。"
+                elif cstate:
+                    cloud_hint = "云端这一轮已是 %s，直接重发即可。" % cstate
+                else:
+                    cloud_hint = "云端查不到这一轮的 run（可能整轮没建起来），直接重发即可。"
             if denied:
                 message = denied
             elif "terminated" in lowered:
-                message = "连接中断（terminated）。任务仍在服务端：要用「续等」接管，不要重发"
+                message = "连接中断（terminated）。" + (
+                    cloud_hint or "任务仍在服务端：要用「续等」接管，不要重发")
             elif "timeout" in lowered:
                 # 0.1.72：CLI 的 --timeout 到点会中止这一轮（等审批的时间也计入）。
-                # 先续等确认一次：真被取消会立刻回来 cancelled，那时再重发，别盲目重发。
-                message = (
-                    "CLI 超时（--timeout 到点，等审批的时间也算在里面）。"
-                    "不要重发：先点「续等」用同一 runId 接回来；"
-                    "如果续等回来是 cancelled，说明这一轮已经被取消，那时再重发。"
-                )
+                # 0.1.94：先问云端还在不在跑，再决定是「续等」还是「直接重发」，
+                # 不再一律让人去点一个可能不存在的按钮。
+                message = "CLI 超时（--timeout 到点）。" + (
+                    cloud_hint or
+                    "先点「续等」用同一 runId 接回来（不要重发）；如果续等回来是 cancelled，再重发。")
             if recoverable and self.conversation_id and self.run_id and self.auto_resume < AUTO_RESUME_LIMIT:
                 self._schedule_auto_resume(message)
             elif recoverable and self.conversation_id and self.run_id:
