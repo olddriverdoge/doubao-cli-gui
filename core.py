@@ -34,7 +34,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.91"
+VERSION = "0.1.92"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -129,9 +129,19 @@ REASONING_LEVELS = ("low", "medium", "high", "xhigh", "max")
 # 长任务被放大成小时级，且 6 次里只有 3 次在真干活。这条模式把「思考」放云端、
 # 「执行」交给本机：模型只输出 ```run 代码块，桥接在 workspace 里真的跑，再把输出回灌。
 RUN_BLOCK_RE = re.compile(r"```(?:run|bash|sh)[ \t]*\r?\n(.*?)```", re.S)
-EXEC_RELAY_LIMIT = 12       # 一条用户消息最多回灌几轮，防模型自激
+EXEC_RELAY_LIMIT = 12       # 一条用户消息最多回灌几轮，防模型自激（配置 relay_limit 可覆盖）
 EXEC_RELAY_TIMEOUT = 120    # 单条命令超时（秒）
 EXEC_RELAY_OUTPUT = 4000    # 回灌输出截断（字符）
+
+# 0.1.92：回灌消息也要带一句协议提醒。以前只有用户第一条消息附完整协议，
+# 回灌后的新一轮什么提示都没有；上下文一长模型就忘了格式，改成普通文字叙述，
+# 桥接认不出块、静默什么都不做——真机表现为「跑到第 9 轮就不动了」。
+RELAY_REMINDER = (
+    "\n\n【继续 · 本机执行协议】上面是本机执行结果。要继续操作本机时，"
+    "只用下列块之一：run（跑命令）、read（读文件全文）、write（写文件）、"
+    "fetch（短链下载）、apply（diff 改文件），格式与最初那条协议相同。"
+    "不要用正文假装看到输出。"
+)
 
 # 0.1.85：读文件不再靠文本搬运。
 # 回灌的输出只有 4000 字，模型读一个一千行的文件要来回十几次、还得自己猜 sed 范围，
@@ -2125,8 +2135,10 @@ class Session:
         else:
             self.relay_count = 0
         wire = text
-        if self._exec_relay() and not relay:
-            wire = text + "\n\n" + EXEC_RELAY_PROTOCOL
+        if self._exec_relay():
+            # 0.1.92：回灌那一轮也要带精简协议。以前只有用户首条消息附完整协议，
+            # 长上下文下模型会忘格式、改用普通文字，桥接认不出块就此静默停住。
+            wire = text + (RELAY_REMINDER if relay else "\n\n" + EXEC_RELAY_PROTOCOL)
         blocked = self.supersede_if_stuck(supersede, force)
         if blocked is not None:
             self._act("send-rejected" + ("-force" if force else ""))
@@ -2480,15 +2492,30 @@ class Session:
         fetches = extract_fetch_items(text, workspace)
         applies = extract_apply_blocks(text)
         if not blocks and not reads and not writes and not fetches and not applies:
+            # 0.1.92：以前这里静默 return，用户只看到「第 N 轮之后不动了」，分不清是
+            # 桥接坏了还是模型这轮根本没要求本机执行。回灌途中必须明说。
+            if getattr(self, "relay_count", 0) > 0:
+                self._notice(
+                    "云端这一轮没有给本机执行块（回灌第 %d 轮），可能在等你或已收尾；"
+                    "本机没有动作，不是卡死。" % self.relay_count)
             return
         # 0.1.84：拿不到会话号就不回灌。以前会带着空 cid 发出去，CLI 顺手新开一个
         # 会话，执行结果落到别处，人看到的是「新会话待回填」。
         if not self.conversation_id:
             self._notice("这一轮没有会话号，执行结果没有回灌（避免新开会话）")
             return
-        if self.relay_count >= EXEC_RELAY_LIMIT:
-            self._notice("本机执行已到 %d 轮上限，停下让人看一眼（防模型自激）" % EXEC_RELAY_LIMIT)
+        # 0.1.92：上限可配（relay_limit），默认 12。真实项目一次改十几处是常态，
+        # 硬编码 12 会在半路把人掐停；调大是用户显式选择，仍然保留天花板防自激。
+        try:
+            limit = int(self.config.get("relay_limit") or EXEC_RELAY_LIMIT)
+        except Exception:
+            limit = EXEC_RELAY_LIMIT
+        if self.relay_count >= limit:
+            self._notice("本机执行已到 %d 轮上限，停下让人看一眼（配置 relay_limit 可调整）" % limit)
             return
+        if limit - self.relay_count <= 2:
+            self._notice("本机回灌接近上限：还剩 %d 轮（relay_limit=%d）"
+                         % (limit - self.relay_count, limit))
         label = []
         if writes:
             label.append("%d 个写入" % len(writes))

@@ -113,11 +113,15 @@ class WireTextCase(unittest.TestCase):
         self.assertIn(core.EXEC_RELAY_PROTOCOL, seen["text"])
         self.assertEqual(session.relay_count, 0)
 
-    def test_relay_message_has_no_protocol_and_counts(self):
+    def test_relay_message_counts_and_reminds(self):
+        # 0.1.92：回灌消息改为附「精简协议提醒」（不再是完全裸文本）——
+        # 长上下文下模型会忘格式，静默停在半路。计数语义不变。
         session = make_session(exec_relay=True)
         seen = self._capture(session)
         session.send("本机执行结果：ok", relay=True)
-        self.assertEqual(seen["text"], "本机执行结果：ok")
+        self.assertTrue(seen["text"].startswith("本机执行结果：ok"))
+        self.assertIn(core.RELAY_REMINDER.strip(), seen["text"])
+        self.assertNotIn(core.EXEC_RELAY_PROTOCOL, seen["text"])
         self.assertEqual(session.relay_count, 1)
 
     def test_protocol_absent_when_disabled(self):
