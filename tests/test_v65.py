@@ -44,6 +44,9 @@ class LivePidCase(unittest.TestCase):
 
     def setUp(self) -> None:
         type(self).PORT = _free_port()
+        # 外壳进程必须用另一个端口：两个进程抢同一个 listen 端口时，
+        # 输的一方 bind 抛异常直接退出，真实进程会死，测试随机挂（bind 竞速）。
+        type(self).PORT2 = _free_port()
         self.tmp = tempfile.mkdtemp(prefix="v65-")
         self.conf = os.path.join(self.tmp, "doubao-cli-gui")
         os.makedirs(self.conf)
@@ -68,11 +71,22 @@ class LivePidCase(unittest.TestCase):
         )
         # 外壳：整条命令是 sh -c 的一个参数，pids 扫描必须忽略它
         self.wrap = subprocess.Popen(
-            ["sh", "-c", "%s server.py --port %d" % (sys.executable, self.PORT)], cwd=self.tmp,
+            ["sh", "-c", "%s server.py --port %d" % (sys.executable, self.PORT2)], cwd=self.tmp,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        time.sleep(0.8)
-        self.sock = None
+        # 等真进程真的 listen 上再跑断言，别用固定 sleep 赌竞速
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            try:
+                import socket
+                self.sock = socket.create_connection(("127.0.0.1", self.PORT), timeout=0.2)
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            self.sock = None
+        if self.sock is None:
+            raise RuntimeError("fake server 没能在 5 秒内 listen")
 
     def tearDown(self) -> None:
         for proc in (self.real, self.wrap):
