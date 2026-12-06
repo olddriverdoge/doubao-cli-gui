@@ -6,7 +6,7 @@
 
 检查项：注入成功、模型按钮显示全名（超长会加 .marquee）、点「更多」抽屉真的可见
 （0.1.50 的 bug 就是类名加了但行内 display:none 压着）、点模型格能展开清单；
-0.1.63 起再加一条：CLI 审批进来必须弹出页面弹窗，四个选项都在，点「拒绝」能调接口。
+0.1.64 起再加一条：CLI 审批进来必须弹出页面弹窗，四个选项都在，点「拒绝」能调接口。
 没有 playwright/chromium 时打印 SKIP 并退出 0。
 """
 import json
@@ -120,7 +120,7 @@ def main() -> int:
             failures.append("点「更多」抽屉不可见（0.1.50 的回归点）")
         if not page.locator('input[data-k="project"]').is_visible():
             failures.append("抽屉里的「项目」输入框不可见")
-        # 0.1.63：每个配置项都要能点 ? 看用途
+        # 0.1.64：每个配置项都要能点 ? 看用途
         helps = page.locator(".dbg-drawer .dbg-help")
         if helps.count() < 9:
             failures.append("配置项的 ? 按钮不足：%d" % helps.count())
@@ -144,7 +144,7 @@ def main() -> int:
             failures.append("模型清单展不开")
         page.locator(".dbg-model-btn").first.click()
         page.wait_for_timeout(200)
-        # 0.1.63：CLI 审批 → 页面弹窗
+        # 0.1.64：CLI 审批 → 页面弹窗
         APPROVAL_MODE["on"] = True
         page.wait_for_timeout(1500)
         if not page.locator("#dbg-approval-modal.open").is_visible():
@@ -166,7 +166,7 @@ def main() -> int:
                     sent = {}
                 if sent.get("allow") is not False:
                     failures.append("拒绝没有传 allow=false：%s" % (APPROVALS[-1],))
-        # 0.1.63：补充信息弹窗
+        # 0.1.64：补充信息弹窗
         page.wait_for_timeout(1200)
         ASK_MODE["on"] = True
         page.wait_for_timeout(1500)
@@ -190,7 +190,7 @@ def main() -> int:
                 if sent.get("clarifyId") != "cl-1":
                     failures.append("补充信息没带 clarifyId")
         page.wait_for_timeout(800)
-        # 0.1.63 回归：任何 paint / 弹窗都不许把发送输入框藏掉
+        # 0.1.64 回归：任何 paint / 弹窗都不许把发送输入框藏掉
         textarea = page.locator("#dbg-dock textarea.dbg-input")
         if textarea.count() != 1:
             failures.append("浮条里没有发送输入框")

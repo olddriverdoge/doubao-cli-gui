@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.63：补充信息条和发送框撞 class，导致浮条输入框被 paint 藏掉。"""
+"""0.1.64：补充信息条和发送框撞 class，导致浮条输入框被 paint 藏掉。"""
 import io
 import os
 import sys
@@ -51,8 +51,8 @@ class DockCase(unittest.TestCase):
         self.assertIn("请更新用户脚本", JS)
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.63")
-        self.assertIn("var SCRIPT_VERSION = '0.1.63';", JS)
+        self.assertEqual(core.VERSION, "0.1.64")
+        self.assertIn("var SCRIPT_VERSION = '0.1.64';", JS)
 
 
 if __name__ == "__main__":

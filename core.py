@@ -30,12 +30,22 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.63"
+VERSION = "0.1.64"
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "doubao-cli-gui"
 )
-CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+def config_path() -> str:
+    """配置文件路径。每次调用都按当前 CONFIG_DIR 算。
+
+    0.1.64：以前 CONFIG_PATH 在 import 时算死，测试只改 CONFIG_DIR 时
+    save_config 仍然写真实用户目录——跑一遍测试就把 bin/token/workspace
+    覆盖成测试桩，真机表现为「发消息 403 / CLI 起不来」，看起来像会话卡死。
+    """
+    return os.path.join(CONFIG_DIR, "config.json")
+
+
+CONFIG_PATH = config_path()  # 兼容旧引用；读写一律走 config_path()
 SESSION_DIR = os.path.join(CONFIG_DIR, "sessions")
 
 _IS_TERMUX = bool(os.environ.get("PREFIX") and "com.termux" in str(os.environ.get("PREFIX")))
@@ -112,7 +122,7 @@ def _unwrap(text: str) -> str:
 def load_config() -> dict:
     config = dict(DEFAULT_CONFIG)
     try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as handle:
+        with open(config_path(), "r", encoding="utf-8") as handle:
             config.update(json.load(handle))
     except FileNotFoundError:
         pass
@@ -162,10 +172,11 @@ def build_session_action(
 def save_config(config: dict) -> None:
     try:
         os.makedirs(CONFIG_DIR, exist_ok=True)
-        temporary = CONFIG_PATH + ".tmp"
+        path = config_path()
+        temporary = path + ".tmp"
         with open(temporary, "w", encoding="utf-8") as handle:
             json.dump(config, handle, ensure_ascii=False, indent=2)
-        os.replace(temporary, CONFIG_PATH)
+        os.replace(temporary, path)
     except Exception:
         pass
 

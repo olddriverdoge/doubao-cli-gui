@@ -203,6 +203,42 @@ service_cmd() {
   python3 service.py "$1" --app "$APP_DIR" --port "$PORT" ${2:-}
 }
 
+diag() {
+  # 0.1.64：一条命令回答「到底卡在哪」——版本/端口/进程/配置/状态/日志
+  echo "== 环境 =="
+  echo "配置目录  $CONF_DIR"
+  echo "配置文件  $([ -f "$CONF_DIR/config.json" ] && echo 有 || echo 无)  端口 $PORT  $( [ "$(alive)" = "1" ] && echo 在听 || echo 没在听 )"
+  echo "进程      $(server_pids)"
+  version
+  echo
+  echo "== 配置 =="
+  cfg 2>/dev/null | sed -n '1,12p'
+  echo
+  echo "== 状态 =="
+  TOKEN="$(read_token)"
+  if [ -z "$TOKEN" ]; then
+    echo "读不到 bridge_token（配置被覆盖或还没起过服务）"
+  elif [ "$(alive)" != "1" ]; then
+    echo "服务没在跑，状态读不到；最后 12 行日志："
+    tail -n 12 "$LOG_FILE" 2>/dev/null
+  else
+    curl -s -m 4 -H "X-Doubao-Bridge: $TOKEN" "$URL/api/web/state" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin).get("data") or {}
+except Exception as exc:
+    print("状态解析失败：%s" % exc); raise SystemExit(0)
+for key in ("status", "phase", "runId", "conversationId", "cloudOnly", "lastError", "canAnswer"):
+    print("%-14s %s" % (key, data.get(key)))
+ap = data.get("approval") or {}
+pend = data.get("pending") or {}
+print("%-14s %s" % ("approval", (ap.get("tool") or "-") + " / " + (ap.get("operation") or "-")))
+print("%-14s %s" % ("pending", len(pend.get("items") or [])))
+print("%-14s %s" % ("服务版本", data.get("version")))
+'
+  fi
+}
+
 version() {
   CODE="$(sed -n 's/^VERSION *= *"\([^"]*\)".*/\1/p' "$APP_DIR/core.py" 2>/dev/null | head -n 1)"
   LIVE="$(python3 - "$PORT" <<'PY' 2>/dev/null
@@ -270,6 +306,9 @@ case "${1:-start}" in
   logs)
     tail -n 40 -f "$LOG_FILE"
     ;;
+  diag|doctor)
+    diag
+    ;;
   install-service)
     service_cmd install
     ;;
@@ -291,6 +330,7 @@ case "${1:-start}" in
   *)
     echo "用法：doubao-gui [start|stop|restart|status|version|cfg|bridge|serve|open|logs|run]"
     echo "      doubao-gui install-service|uninstall-service|service-status   # 常驻服务"
+    echo "      doubao-gui diag                                               # 卡住时先跑这个"
     exit 2
     ;;
 esac

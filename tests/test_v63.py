@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.1.63：「更多」里每个配置项都能点 ? 看用途说明。"""
+"""0.1.64：「更多」里每个配置项都能点 ? 看用途说明。"""
 import io
 import os
 import re
@@ -37,8 +37,8 @@ class HelpCase(unittest.TestCase):
         self.assertIn("var helpKey = target.getAttribute && target.getAttribute('data-help');", JS)
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.63")
-        self.assertIn("var SCRIPT_VERSION = '0.1.63';", JS)
+        self.assertEqual(core.VERSION, "0.1.64")
+        self.assertIn("var SCRIPT_VERSION = '0.1.64';", JS)
 
 
 if __name__ == "__main__":

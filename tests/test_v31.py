@@ -14,7 +14,7 @@ import server  # noqa: E402
 
 
 class DupCase(unittest.TestCase):
-    """0.1.63 起不再做「同文去重」：该不该重发由人决定，机器不替 agent 判断。"""
+    """0.1.64 起不再做「同文去重」：该不该重发由人决定，机器不替 agent 判断。"""
 
     def test_dedupe_removed(self) -> None:
         import server
@@ -33,8 +33,8 @@ class ScriptCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.63")
-        self.assertIn("var SCRIPT_VERSION = '0.1.63';", self.js)
+        self.assertEqual(core.VERSION, "0.1.64")
+        self.assertIn("var SCRIPT_VERSION = '0.1.64';", self.js)
 
     def test_single_instance_guard(self) -> None:
         self.assertIn("if (window.__DBG_BRIDGE_VER__) {", self.js)

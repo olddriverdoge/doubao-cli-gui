@@ -42,8 +42,8 @@ class JsCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.63")
-        self.assertIn("var SCRIPT_VERSION = '0.1.63';", self.js)
+        self.assertEqual(core.VERSION, "0.1.64")
+        self.assertIn("var SCRIPT_VERSION = '0.1.64';", self.js)
 
     def test_banner(self) -> None:
         self.assertIn("d.siblings && d.siblings.length", self.js)
