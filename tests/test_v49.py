@@ -32,9 +32,9 @@ def _cfg(tmp: str) -> dict:
 
 class ParseCase(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.62")
+        self.assertEqual(core.VERSION, "0.1.63")
         js = io.open(os.path.join(ROOT, "web", "bridge.user.js"), encoding="utf-8").read()
-        self.assertIn("var SCRIPT_VERSION = '0.1.62';", js)
+        self.assertIn("var SCRIPT_VERSION = '0.1.63';", js)
 
     def test_parse_available_models(self) -> None:
         names = core.models_from_error(ERR_TEXT)

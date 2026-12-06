@@ -17,8 +17,8 @@ class CidCase(unittest.TestCase):
             self.js = fh.read()
 
     def test_version(self) -> None:
-        self.assertEqual(core.VERSION, "0.1.62")
-        self.assertIn("var SCRIPT_VERSION = '0.1.62';", self.js)
+        self.assertEqual(core.VERSION, "0.1.63")
+        self.assertIn("var SCRIPT_VERSION = '0.1.63';", self.js)
 
     def test_multi_source(self) -> None:
         self.assertIn("String(location.pathname || '') + String(location.hash || '') + String(location.search || '')", self.js)

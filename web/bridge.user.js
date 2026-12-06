@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆包网页 · 本地 CLI 桥接
 // @namespace    doubao-cli-gui
-// @version      0.1.62
+// @version      0.1.63
 // @description  官方页面做视觉层，输入框改成"直连本机 doubao-cli"的写法；一条消息由本地 CLI 真跑，历史仍由云端同步。
 // @author       doubao-cli-gui
 // @match        https://www.doubao.com/*
@@ -16,7 +16,7 @@
 
   // 0.1.30：脚本自报版本。前端效果没变化时，先看这里对不对，
   // 再也不用猜是「没同步」还是「代码没生效」。
-  var SCRIPT_VERSION = '0.1.62';
+  var SCRIPT_VERSION = '0.1.63';
   // 0.1.31：同一页面已经有一份桥接在跑，就别再装第二份。两份同时拦 fetch，
   // 同一条消息会发两遍，看起来就像「两个会话里都出现了这句话」。
   if (window.__DBG_BRIDGE_VER__) {
@@ -700,6 +700,34 @@
   var anchorBox = null;
   var hiddenBox = null;
 
+  // 0.1.63：「更多」里每一项都能点 ? 看它是干什么的（手机上没有 hover）
+  var FIELD_HELP = {
+    workspace: '工作区：CLI 执行命令时的当前目录。agent 读写文件、跑命令的相对路径都以它为根。留空 = 用服务启动时的目录。',
+    timeout: '超时(秒)：每一轮 sessions send --wait 最多等多久。超时会标成“断线/卡住”，可以点“续等”接着盯，不会自动重发消息。',
+    project: '项目：传给 CLI 的 --project，让 agent 在指定项目的上下文/规则里工作。留空 = 不指定。',
+    mcp: 'MCP：逗号分隔的 MCP 服务名，开启后 agent 可以调用这些外部工具（本机命令、数据库等）。留空 = 不接 MCP。',
+    attach: '附件：本机绝对路径，逗号分隔。发送时作为附件交给 CLI。目前只认路径，不支持在页面里上传文件。',
+    reply_schema: 'JSON：填 JSON Schema 时，要求 CLI 以结构化 JSON 回复（--expect-json）。留空 = 普通文本回复。',
+    skills: '技能：是否允许 agent 使用技能（CLI --skills）。关闭后只能用内置工具。',
+    enterprise: '企业知识：是否开启企业知识检索（CLI --enterprise）。需要账号有权限。',
+    profile: 'profile：CLI 的多账号/多环境配置名（--profile），换账号登录时用。留空 = 默认。'
+  };
+
+  function toggleHelp(key, button) {
+    if (!dock) return;
+    var box = dock.querySelector('.dbg-helpbox');
+    if (!box) return;
+    var text = FIELD_HELP[key] || '';
+    var on = button.classList.contains('on');
+    Array.prototype.forEach.call(dock.querySelectorAll('.dbg-help'), function (node) {
+      node.classList.remove('on');
+    });
+    if (on || !text) { box.style.display = 'none'; box.textContent = ''; return; }
+    button.classList.add('on');
+    box.textContent = text;
+    box.style.display = 'block';
+  }
+
   function toast(text, kind) {
     if (!dock) return;
     var el = dock.querySelector('.dbg-toast');
@@ -790,7 +818,13 @@
     '#dbg-dock .dbg-warn{margin-top:8px;padding:7px 9px;border-radius:10px;background:rgba(209,36,47,.16);color:#ff9b9b;font-size:12px}',
     '#dbg-dock .dbg-toast{margin-top:6px;font-size:11.5px;opacity:0;transition:opacity .2s;word-break:break-all;color:#9cc4ff}',
     '#dbg-dock .dbg-toast.warn{color:#ffb4b4}',
-    '#dbg-dock .dbg-tip{font-size:11px;opacity:.45;margin-top:6px;line-height:1.45}'
+    '#dbg-dock .dbg-tip{font-size:11px;opacity:.45;margin-top:6px;line-height:1.45}',
+    '#dbg-dock .dbg-help{display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;margin-left:5px;',
+    'border-radius:50%;border:1px solid rgba(128,128,128,.55);font:9px/1 ui-monospace,Consolas,monospace;opacity:.55;cursor:pointer;',
+    'vertical-align:middle;user-select:none}',
+    '#dbg-dock .dbg-help.on{background:#1f6feb;border-color:#1f6feb;color:#fff;opacity:1}',
+    '#dbg-dock .dbg-helpbox{display:none;margin:2px 0 8px;padding:7px 9px;border-radius:8px;background:rgba(31,111,235,.14);',
+    'font-size:11.5px;line-height:1.55;color:inherit}'
   ].join('');
 
   function injectStyle() {
@@ -1009,15 +1043,16 @@
         '</div>',
       '</div>',
       '<div class="dbg-drawer">',
-        '<div class="dbg-row"><span>工作区</span><input type="text" data-k="workspace" placeholder="留空 = 启动目录"></div>',
-        '<div class="dbg-row"><span>超时(秒)</span><input type="number" data-k="timeout" min="30" max="3600" step="30"></div>',
-        '<div class="dbg-row"><span>项目</span><input type="text" data-k="project" placeholder="CLI --project"></div>',
-        '<div class="dbg-row"><span>MCP</span><input type="text" data-k="mcp" placeholder="逗号分隔，可空"></div>',
-        '<div class="dbg-row"><span>附件</span><input type="text" data-k="attach" placeholder="本机绝对路径，逗号分隔"></div>',
-        '<div class="dbg-row"><span>JSON</span><input type="text" data-k="reply_schema" placeholder="留空 = 不要结构化回复"></div>',
-        '<div class="dbg-row"><span>技能</span><select data-k="skills"><option value="1">启用</option><option value="0">关闭</option></select>',
-          '<span>企业知识</span><select data-k="enterprise"><option value="0">关</option><option value="1">开</option></select></div>',
-        '<div class="dbg-row"><span>profile</span><input type="text" data-k="profile" placeholder="CLI --profile"></div>',
+        '<div class="dbg-row"><span>工作区<b class="dbg-help" data-help="workspace" title="工作区：CLI 执行命令的当前目录">?</b></span><input type="text" data-k="workspace" placeholder="留空 = 启动目录"></div>',
+        '<div class="dbg-row"><span>超时(秒)<b class="dbg-help" data-help="timeout" title="超时：每一轮最多等多久">?</b></span><input type="number" data-k="timeout" min="30" max="3600" step="30"></div>',
+        '<div class="dbg-row"><span>项目<b class="dbg-help" data-help="project" title="项目：传给 CLI --project">?</b></span><input type="text" data-k="project" placeholder="CLI --project"></div>',
+        '<div class="dbg-row"><span>MCP<b class="dbg-help" data-help="mcp" title="MCP：可调用的外部工具服务">?</b></span><input type="text" data-k="mcp" placeholder="逗号分隔，可空"></div>',
+        '<div class="dbg-row"><span>附件<b class="dbg-help" data-help="attach" title="附件：本机绝对路径">?</b></span><input type="text" data-k="attach" placeholder="本机绝对路径，逗号分隔"></div>',
+        '<div class="dbg-row"><span>JSON<b class="dbg-help" data-help="reply_schema" title="JSON：要求结构化回复时的 schema">?</b></span><input type="text" data-k="reply_schema" placeholder="留空 = 不要结构化回复"></div>',
+        '<div class="dbg-row"><span>技能<b class="dbg-help" data-help="skills" title="技能：是否允许 agent 使用技能">?</b></span><select data-k="skills"><option value="1">启用</option><option value="0">关闭</option></select>',
+          '<span>企业知识<b class="dbg-help" data-help="enterprise" title="企业知识：是否启用企业知识检索">?</b></span><select data-k="enterprise"><option value="0">关</option><option value="1">开</option></select></div>',
+        '<div class="dbg-row"><span>profile<b class="dbg-help" data-help="profile" title="profile：多账号/多环境配置名">?</b></span><input type="text" data-k="profile" placeholder="CLI --profile"></div>',
+        '<div class="dbg-helpbox"></div>',
         '<div class="dbg-logs"></div>',
         '<div class="dbg-tip">这里的选项直接写进本机 CLI 配置，等价于 GUI 设置页。</div>',
       '</div>',
@@ -1057,6 +1092,11 @@
 
     dock.addEventListener('click', function (ev) {
       var target = ev.target;
+      var helpKey = target.getAttribute && target.getAttribute('data-help');
+      if (helpKey) {
+        toggleHelp(helpKey, target);
+        return;
+      }
       var act = target.getAttribute && target.getAttribute('data-act');
       if (act === 'send') {
         if (dock.querySelector('.dbg-send').classList.contains('stop')) doStop();
