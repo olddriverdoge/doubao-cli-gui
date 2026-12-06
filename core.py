@@ -15,6 +15,7 @@ stdout 在 POSIX 上单独走管道，用来收 `--json` 回执。
 from __future__ import annotations
 
 import glob
+import hashlib
 import io
 import json
 import os
@@ -30,7 +31,7 @@ from typing import Callable, Dict, List, Optional
 
 import term_io
 
-VERSION = "0.1.85"
+VERSION = "0.1.86"
 
 # 0.1.72：CLI 的 --timeout 是「从拉起就开始数」的硬中止，人看审批的时间也算在里面。
 # 真机那次是 150 秒里连点四次审批，第四次还没点完，CLI 自己先 timeout 把整轮中止了，
@@ -135,14 +136,25 @@ READ_BLOCK_RE = re.compile(r"```(?:read|attach)[ \t]*\r?\n(.*?)```", re.S)
 MAX_READ_FILES = 8                              # 单轮回灌最多带几个附件
 MAX_READ_BYTES = 100 * 1024 * 1024              # 跟 CLI 的 100 MiB 上限对齐
 
+# 0.1.86：写文件不再靠 heredoc 转义。
+# 模型在 ```write 块里第一行给路径、之后是完整内容，桥接原子写入并回 sha1，
+# 写完能校验，避免「exit=0 但内容错了」的盲区。
+WRITE_BLOCK_RE = re.compile(r"```(?:write|create)[ \t]*\r?\n(.*?)```", re.S)
+MAX_WRITE_FILES = 8
+MAX_WRITE_BYTES = 100 * 1024 * 1024             # 与 read 上限对齐，防误传超大正文
+
 EXEC_RELAY_PROTOCOL = (
     "【本机执行协议】你在云端，无法直接访问用户机器。用代码块提要求，一次只用一种，"
-    "不要解释、不要假装看到输出。\n"
+    "不要解释、不要假装看到输出。run 块第一行请带唯一 NONCE（如 "
+    "echo NONCE=$RANDOM-$(date +%s)），用于识别是不是旧结果。\n"
     "1) 要执行命令：\n"
     "```run\n<命令>\n```\n"
-    "2) 要读文件全文（走原生附件上传，不受 4000 字回灌上限限制，一次最多 8 个）：\n"
+    "2) 要读文件全文（走原生附件上传，一次最多 8 个）：\n"
     "```read\n<路径：相对 workspace 或绝对，一行一个>\n```\n"
-    "系统会在用户机器上真实执行命令 / 真实上传附件，结果作为下一条消息回给你。"
+    "3) 要写文件（第一行是目标路径，之后是完整内容，一次最多 8 个，写完回 sha1）：\n"
+    "```write\n<路径>\n<内容>\n```\n"
+    "系统会在用户机器上按「写 → 执行 → 读」的顺序真实落盘 / 跑命令 / 上传附件，"
+    "结果作为下一条消息回给你。"
 )
 
 SESSION_MUTATIONS = ("rename", "pin", "unpin", "archive", "unarchive", "move")
@@ -1072,6 +1084,68 @@ def human_bytes(size: int) -> str:
     return "%.1f GB" % value
 
 
+def extract_write_blocks(text: str, workspace: str = "",
+                         limit: int = MAX_WRITE_FILES) -> List[tuple]:
+    """0.1.86：取出 ```write 代码块，解析成 (绝对路径, 正文) 列表。
+
+    第一行是目标路径（相对 workspace 解析），其余行是文件内容，原样保留。
+    跳过空路径、空正文；同一路径只写一次（保守：重复路径直接丢弃，避免两个块
+    互相覆盖产生歧义）。正文里的 ``` 会终止块，写内容时别在里面放代码围栏。
+    """
+    out: List[tuple] = []
+    seen = set()
+    base = workspace or os.getcwd()
+    for block in WRITE_BLOCK_RE.findall(text or ""):
+        lines = block.splitlines()
+        header_idx = None
+        for index, line in enumerate(lines):
+            if line.strip():
+                header_idx = index
+                break
+        if header_idx is None:
+            continue
+        raw = lines[header_idx].strip().strip("`\"'")
+        if not raw:
+            continue
+        path = raw if os.path.isabs(raw) else os.path.join(base, raw)
+        path = os.path.normpath(os.path.expanduser(path))
+        if path in seen:
+            continue
+        content = "\n".join(lines[header_idx + 1:])
+        if not content.strip():
+            continue
+        seen.add(path)
+        out.append((path, content))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def write_files(workspace: str, writes: List[tuple],
+                limit: int = MAX_WRITE_BYTES) -> str:
+    """0.1.86：原子写入 ```write 块，返回可回灌的摘要（含 sha1，能校验）。"""
+    parts: List[str] = []
+    for index, (path, content) in enumerate(writes, 1):
+        raw = content.encode("utf-8")
+        if len(raw) > limit:
+            parts.append("[%d] 超限（%d 字节 > %d）：%s" % (index, len(raw), limit, path))
+            continue
+        try:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "wb") as handle:
+                handle.write(raw)
+            os.replace(tmp, path)
+            digest = hashlib.sha1(raw).hexdigest()
+            parts.append("[%d] 写入 %s\nsha1=%s\nlines=%d\nbytes=%d" % (
+                index, path, digest, len(content.splitlines()), len(raw)))
+        except Exception as exc:
+            parts.append("[%d] 写入失败 %s：%s" % (index, path, str(exc)[:200]))
+    return "\n\n".join(parts)
+
+
 def run_blocks(workspace: str, blocks: List[str], timeout: int = EXEC_RELAY_TIMEOUT,
                limit: int = EXEC_RELAY_OUTPUT) -> str:
     """0.1.83：在 workspace 里顺序执行模型给的命令，把结果拼成可回灌的文本。"""
@@ -1211,6 +1285,8 @@ class Session:
         self.actions: List[dict] = []
         # 0.1.83：一条用户消息已经回灌过几轮（云端思考 · 本机执行）。
         self.relay_count = 0
+        # 0.1.86：会话级回灌序号，只增不减，用来在结果头里识别旧结果重放。
+        self.relay_seq = 0
         self._load_history()
         threading.Thread(target=self._ticker, daemon=True).start()
         threading.Thread(target=self._trace_ticker, daemon=True).start()
@@ -1955,11 +2031,13 @@ class Session:
     def _relay_after(self, text: str) -> None:
         """0.1.83：回答里带了 ```run 代码块，就在本机执行并回灌结果。
         0.1.85：```read 代码块走附件上传，把文件全文送回云端，代替文本搬运。
+        0.1.86：```write 代码块原子落盘并回 sha1；固定按「写 → 执行 → 读」顺序。
         """
         blocks = extract_run_blocks(text)
         workspace = str(self.config.get("workspace") or os.getcwd())
         reads = extract_read_paths(text, workspace)
-        if not blocks and not reads:
+        writes = extract_write_blocks(text, workspace)
+        if not blocks and not reads and not writes:
             return
         # 0.1.84：拿不到会话号就不回灌。以前会带着空 cid 发出去，CLI 顺手新开一个
         # 会话，执行结果落到别处，人看到的是「新会话待回填」。
@@ -1970,18 +2048,28 @@ class Session:
             self._notice("本机执行已到 %d 轮上限，停下让人看一眼（防模型自激）" % EXEC_RELAY_LIMIT)
             return
         label = []
+        if writes:
+            label.append("%d 个写入" % len(writes))
         if blocks:
             label.append("%d 条命令" % len(blocks))
         if reads:
             label.append("%d 个文件" % len(reads))
         self._add_message("system", "云端思考 · 本机执行：" + " / ".join(label))
         self._save_history()
-        threading.Thread(target=self._relay_worker, args=(blocks, reads), daemon=True).start()
+        threading.Thread(target=self._relay_worker, args=(blocks, reads, writes), daemon=True).start()
 
-    def _relay_worker(self, blocks: List[str], reads: List[str] = None) -> None:
+    def _relay_worker(self, blocks: List[str], reads: List[str] = None,
+                      writes: List[tuple] = None) -> None:
         time.sleep(0.5)
         workspace = str(self.config.get("workspace") or os.getcwd())
-        parts: List[str] = []
+        self.relay_seq = getattr(self, "relay_seq", 0) + 1
+        parts: List[str] = ["本机回灌 #%d · %s" % (
+            self.relay_seq, time.strftime("%H:%M:%S"))]
+        # 0.1.86：固定顺序「写 → 执行 → 读」。先落盘，命令才能验证刚写的文件；
+        # 最后读，把产出原样送回云端。顺序写在协议里，模型按这个心智组织。
+        if writes:
+            parts.append("写入结果（工作目录 %s）：\n%s" % (
+                workspace, write_files(workspace, writes)))
         if blocks:
             parts.append("本机执行结果（工作目录 %s）：\n%s" % (
                 workspace, run_blocks(workspace, blocks)))
